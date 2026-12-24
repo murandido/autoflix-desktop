@@ -10,11 +10,13 @@ use gpui::{
 };
 
 use crate::backend::imports::{
-    Estimate, ImportClient, ImportJob, ImportMedia, ImportStatus, ImportVersion, VersionKind,
+    AudioTag, Estimate, ImportClient, ImportJob, ImportMedia, ImportStatus, ImportVersion, VersionKind,
     VersionStatus, guess_from_link, guess_from_name,
 };
 use crate::backend::jellyfin::user_facing_error;
 use crate::i18n::{tr, trf};
+use crate::backend::languages::{canonical_code, own_language};
+use crate::backend::local_audio::{Reason, listen, suggest};
 use crate::backend::pc_convert::Phase;
 use crate::backend::subtitles::{SubtitleFile, beside, subtitles_in};
 use crate::backend::uploads::{Upload, local_video, videos_in};
@@ -26,7 +28,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::key_nav::KeyNav;
 use crate::ui::theme::{DisplayMetrics, colors, format_bytes, hover_pill_layer, lerp_hsla, radii};
 use crate::ui::transitions;
-use crate::ui::widgets::button::{On, button};
+use crate::ui::widgets::button::{On, button, chip};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use crate::ui::widgets::subtitle_picks::{Pick, subtitle_picks};
 use crate::ui::widgets::switch::{card_detail, switch};
@@ -63,6 +65,13 @@ pub struct ImportPage {
     picked: Vec<Picked>,
     /// Subtitle files to go along.
     subtitles: Vec<SubtitleFile>,
+    /// What sets the file apart from others of its title.
+    audio: Option<AudioTag>,
+    /// Why `audio` was picked without asking; nothing once the user chose.
+    audio_reason: Option<Reason>,
+    audio_chosen: bool,
+    /// The link or file `audio` was thought out for.
+    audio_for: String,
     /// The title last filled in from the link; one the user typed is never replaced.
     guessed_title: String,
     /// The smaller versions to keep along with the original.
@@ -108,6 +117,7 @@ impl ImportPage {
         subs.push(cx.subscribe(&link, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Change(text) = ev {
                 this.fill_from_link(text, cx);
+                this.suggest_audio(text, cx);
                 this.measure(cx);
             }
         }));
@@ -123,6 +133,10 @@ impl ImportPage {
             episode,
             picked: Vec::new(),
             subtitles: Vec::new(),
+            audio: None,
+            audio_reason: None,
+            audio_chosen: false,
+            audio_for: String::new(),
             guessed_title: String::new(),
             versions: Vec::new(),
             on_pc: true,
@@ -230,6 +244,7 @@ impl ImportPage {
                 let text = file.to_string_lossy().into_owned();
                 self.link.update(cx, |i, cx| i.set_text(text.clone(), cx));
                 self.fill_from_link(&text, cx);
+                self.suggest_audio(&text, cx);
                 self.measure(cx);
             }
             files => self.take_episodes(files, cx),
@@ -257,10 +272,52 @@ impl ImportPage {
         let Some(guess) = first else { return };
         self.is_episode = true;
         self.link.update(cx, |i, cx| i.clear(cx));
+        // A season comes from one place, so one episode speaks for all.
+        let one = self.picked[0].path.to_string_lossy().into_owned();
+        self.suggest_audio(&one, cx);
         self.guessed_title = guess.title.clone();
         self.title.update(cx, |i, cx| i.set_text(guess.title, cx));
         let year = guess.year.map(|y| y.to_string()).unwrap_or_default();
         self.year.update(cx, |i, cx| i.set_text(year, cx));
+    }
+
+    /// Works out from the name, and from the sound of a file on this computer, which tag fits.
+    fn suggest_audio(&mut self, link: &str, cx: &mut Context<Self>) {
+        let link = link.trim();
+        if link.is_empty() || self.audio_for == link {
+            return;
+        }
+        self.audio_for = link.to_string();
+        // What was chosen for one episode holds for the next.
+        if self.audio_chosen && self.is_episode {
+            return;
+        }
+        self.audio_chosen = false;
+        let file = local_video(link);
+        let name = match &file {
+            Some(f) => file_name(f),
+            None => link.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default().replace("%20", " "),
+        };
+        self.set_suggestion(suggest(&name, None, false, own_language()));
+        let Some(file) = file else { return };
+        let link = link.to_string();
+        cx.spawn(async move |this, cx| {
+            let heard = crate::tokio_rt::run_tokio(async move { listen(&file).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.audio_for != link || this.audio_chosen {
+                    return;
+                }
+                let subtitled = this.subtitles.iter().any(|s| canonical_code(&s.language) == own_language());
+                this.set_suggestion(suggest(&name, heard.as_ref(), subtitled, own_language()));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_suggestion(&mut self, found: Option<(AudioTag, Reason)>) {
+        self.audio = found.map(|(tag, _)| tag);
+        self.audio_reason = found.map(|(_, why)| why);
     }
 
     /// Asks the server how much room the smaller versions would take, once one is wanted and the
@@ -327,19 +384,20 @@ impl ImportPage {
                 _ => return Err(tr("The year must have four digits")),
             },
         };
+        let audio = self.audio;
         if !self.picked.is_empty() {
             let each = |p: &Picked| {
-                let media = ImportMedia::Episode { title: title.clone(), year, season: p.season, episode: p.episode };
+                let media = ImportMedia::Episode { title: title.clone(), year, season: p.season, episode: p.episode, audio };
                 (Source::File(p.path.clone()), media)
             };
             return Ok(self.picked.iter().map(each).collect());
         }
         if !self.is_episode {
-            return Ok(vec![(source, ImportMedia::Movie { title, year })]);
+            return Ok(vec![(source, ImportMedia::Movie { title, year, audio })]);
         }
         match (number(&self.season), number(&self.episode)) {
             (Some(season), Some(episode)) => {
-                Ok(vec![(source, ImportMedia::Episode { title, year, season, episode })])
+                Ok(vec![(source, ImportMedia::Episode { title, year, season, episode, audio })])
             }
             _ => Err(tr("Enter the season and episode numbers")),
         }
@@ -479,6 +537,13 @@ impl ImportPage {
     /// Clears the form; for a series, keeps it ready for the next episode.
     fn after_adding(&mut self, several: bool, cx: &mut Context<Self>) {
         self.subtitles.clear();
+        self.audio_for.clear();
+        if !self.is_episode || several {
+            self.audio_chosen = false;
+        }
+        if !self.audio_chosen {
+            self.set_suggestion(None);
+        }
         self.link.update(cx, |i, cx| i.clear(cx));
         if self.is_episode && !several {
             // Kept as if typed, so the next link doesn't rename the series.
@@ -638,6 +703,7 @@ impl ImportPage {
                 )
             })
             .when(!self.subtitles.is_empty(), |form| form.child(self.render_subtitles(metrics, cx)))
+            .child(self.render_audio(metrics, cx))
             .child(self.render_versions(metrics, cx))
             .when_some(self.form_error.clone(), |form, e| form.child(notice(e, metrics)))
             .child(
@@ -668,6 +734,41 @@ impl ImportPage {
             .mb(px(metrics.d(24.)))
             .child(div().mb(px(metrics.d(6.))).text_size(px(metrics.d(26.))).child(tr("Subtitles that go along")))
             .child(subtitle_picks(&self.subtitles, |_| None, metrics, on_pick))
+    }
+
+    /// Dubbed, subtitled or dual audio; one or none.
+    fn render_audio(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let chips = AudioTag::ALL.map(|tag| {
+            let (this, on) = (this.clone(), self.audio == Some(tag));
+            chip(format!("import-audio-{tag:?}"), on, None, tag.label(), metrics, move |cx| {
+                this.update(cx, |this, cx| {
+                    this.audio = (!on).then_some(tag);
+                    this.audio_reason = None;
+                    this.audio_chosen = true;
+                    this.form_error = None;
+                    cx.notify();
+                })
+            })
+        });
+        let why = match (self.audio, self.audio_reason) {
+            (Some(_), Some(Reason::Name)) => tr("Suggested by the file's name"),
+            (Some(_), Some(Reason::Audio)) => tr("Suggested by the file's audio"),
+            (Some(_), Some(Reason::OnlyOwn)) => tr("The file only has audio in your language. Unmark it if that is the original."),
+            _ => tr("Optional. Lets you keep more than one file of the same title."),
+        };
+        div()
+            .mb(px(metrics.d(24.)))
+            .child(div().mb(px(metrics.d(12.))).text_size(px(metrics.d(25.))).text_color(colors::text_secondary()).child(tr("Audio")))
+            .child(div().flex().flex_wrap().gap(px(metrics.d(8.))).children(chips))
+            .child(
+                div()
+                    .mt(px(metrics.d(8.)))
+                    .text_size(px(metrics.d(22.)))
+                    .line_height(relative(1.35))
+                    .text_color(colors::text_secondary())
+                    .child(why),
+            )
     }
 
     /// The episodes chosen, as their names were understood.
@@ -828,6 +929,8 @@ impl ImportPage {
                 Some((_, Some(hold))) => held(Some(*hold)).unwrap_or_default().to_string(),
                 Some((now, None)) if now.phase == Phase::Sending => trf("sending to the server, {}%", &[&percent]),
                 Some(_) => trf("converting on this computer, {}%", &[&percent]),
+                // Done here, and the server's list hasn't caught up.
+                None if v.on_pc && app.converted_here(&job.id, v.kind) => tr("almost ready").to_string(),
                 None if v.on_pc => trf("converting on another computer, {}%", &[&percent]),
                 None => trf("converting, {}%", &[&percent]),
             },

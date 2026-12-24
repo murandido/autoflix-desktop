@@ -119,7 +119,11 @@ pub fn render_details_page(
                 tracks,
                 &state.media_prefs.default_subtitle_mode,
                 &state.media_prefs.preferred_subtitle_language,
-                aud_lang,
+                audio_ranker::spoken(
+                    aud_lang,
+                    active_source.and_then(|s| s.audio_tag()),
+                    &state.media_prefs.preferred_subtitle_language,
+                ),
             )
         }
     };

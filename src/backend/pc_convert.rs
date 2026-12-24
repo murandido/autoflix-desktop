@@ -76,11 +76,15 @@ pub struct Work {
     pause: watch::Sender<bool>,
     now: Mutex<Option<Now>>,
     originals: Originals,
+    taken: Taken,
 }
 
+/// What this computer took on, kept past the end: the server's list is always a little behind.
+pub type Taken = Arc<Mutex<Vec<(String, VersionKind)>>>;
+
 impl Work {
-    pub fn new(originals: Originals) -> Arc<Self> {
-        Arc::new(Self { originals, stop: watch::Sender::new(false), pause: watch::Sender::new(false), now: Mutex::new(None) })
+    pub fn new(originals: Originals, taken: Taken) -> Arc<Self> {
+        Arc::new(Self { originals, taken, stop: watch::Sender::new(false), pause: watch::Sender::new(false), now: Mutex::new(None) })
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
@@ -90,6 +94,13 @@ impl Work {
     }
     pub fn now(&self) -> Option<Now> {
         self.now.lock().unwrap().clone()
+    }
+    fn took(&self, task: &Task, on: bool) {
+        let mut all = self.taken.lock().unwrap();
+        all.retain(|(job, kind)| *job != task.job || *kind != task.kind);
+        if on {
+            all.push((task.job.clone(), task.kind));
+        }
     }
     fn show(&self, task: &Task, phase: Phase, progress: f32) {
         *self.now.lock().unwrap() = Some(Now { job: task.job.clone(), kind: task.kind, phase, progress });
@@ -261,6 +272,7 @@ pub async fn work(client: ImportClient, dir: PathBuf, work: Arc<Work>) -> Result
     let mut kept: Option<(String, VersionKind, Scratch)> = None;
     while !*work.stop.borrow() {
         let Some(task) = claim(&client, &pc).await? else { break };
+        work.took(&task, true);
         let ready = kept.take().filter(|(job, kind, _)| *job == task.job && *kind == task.kind).map(|k| k.2);
         let was_ready = ready.is_some();
         let out = ready.unwrap_or_else(|| Scratch(dir.join(format!("{pc}.mp4"))));
@@ -275,6 +287,9 @@ pub async fn work(client: ImportClient, dir: PathBuf, work: Arc<Work>) -> Result
             }
             r = one(&client, &task, &out.0, was_ready, &work, &mut paused) => r,
         };
+        if !matches!(done, Ok((End::Done, _))) {
+            work.took(&task, false);
+        }
         match done {
             Ok((End::Done, _)) if !was_ready => {
                 speed = Some(task.source.duration / (started.elapsed() - paused).as_secs_f64().max(1.0));
@@ -545,7 +560,7 @@ mod tests {
 
     #[test]
     fn pausing_wakes_the_worker_only_when_it_changes() {
-        let w = Work::new(Default::default());
+        let w = Work::new(Default::default(), Taken::default());
         let mut seen = w.pause.subscribe();
         w.set_paused(false);
         assert!(!seen.has_changed().unwrap());
@@ -571,7 +586,7 @@ mod tests {
         let var = |k: &str| std::env::var(k).unwrap();
         let client = ImportClient::new(&var("AUTOFLIX_URL"), &var("AUTOFLIX_TOKEN"));
         let dir = std::env::temp_dir().join(run_id().unwrap());
-        let speed = crate::tokio_rt::runtime().block_on(work(client, dir.clone(), Work::new(Default::default()))).unwrap();
+        let speed = crate::tokio_rt::runtime().block_on(work(client, dir.clone(), Work::new(Default::default(), Taken::default()))).unwrap();
         println!("speed {speed:?}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no copy is left behind");
         std::fs::remove_dir(&dir).unwrap();

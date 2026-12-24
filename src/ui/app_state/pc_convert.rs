@@ -9,7 +9,7 @@ use gpui::Context;
 use super::{ActiveModal, CrustyFinState};
 use crate::backend::cache::default_cache_dir;
 use crate::backend::imports::{ImportClient, ImportJob, VersionKind};
-use crate::backend::pc_convert::{self, Card, Now, Work};
+use crate::backend::pc_convert::{self, Card, Now, Taken, Work};
 use crate::backend::wake_lock::{WakeLockGuard, WakeMode};
 
 /// How fast the last conversion here really went, network and all.
@@ -44,6 +44,7 @@ struct Running {
 pub(super) struct PcConvert {
     card: Looked,
     running: Option<Running>,
+    taken: Taken,
     looking: bool,
     next_look: Option<Instant>,
     hold: Option<Hold>,
@@ -85,8 +86,13 @@ impl CrustyFinState {
 
     /// What this computer is doing for version `kind` of import `job`, and what holds it up.
     pub fn converting_here(&self, job: &str, kind: VersionKind) -> Option<(Now, Option<Hold>)> {
-        let now = self.pc_convert.running.as_ref()?.shown.clone()?;
+        let now = self.pc_convert.running.as_ref()?.work.now()?;
         (now.job == job && now.kind == kind).then_some((now, self.pc_convert.hold))
+    }
+
+    /// Whether version `kind` of import `job` was this computer's to make.
+    pub fn converted_here(&self, job: &str, kind: VersionKind) -> bool {
+        self.pc_convert.taken.lock().unwrap().iter().any(|(j, k)| j == job && *k == kind)
     }
 
     /// What would keep a conversion from starting here.
@@ -183,7 +189,7 @@ impl CrustyFinState {
         if self.pc_convert.running.is_some() || self.pc_convert.closing {
             return;
         }
-        let work = Work::new(self.sent_originals());
+        let work = Work::new(self.sent_originals(), self.pc_convert.taken.clone());
         work.set_paused(self.pc_convert.hold.is_some());
         let mut awake = WakeLockGuard::new();
         awake.set(WakeMode::System);

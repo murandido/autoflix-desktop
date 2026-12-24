@@ -158,7 +158,7 @@ impl Render for CopiesModal {
             let size = format_bytes(Some(v.size.unwrap_or_default().min(i64::MAX as u64) as i64));
             let detail = match &v.skipped {
                 Some(why) => trf("Won't be made: {}", &[why]),
-                None if many => trf("{} of {} episodes, up to {} more", &[&v.count, &estimate.titles, &size]),
+                None if many => trf("{} of {} files, up to {} more", &[&v.count, &estimate.titles, &size]),
                 None => trf("Up to {} more", &[&size]),
             };
             let possible = v.skipped.is_none();

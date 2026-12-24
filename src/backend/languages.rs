@@ -5,6 +5,7 @@
 //! for it, as they do when the player picks an audio track; with neither, no claim is made.
 
 use crate::backend::audio_ranker::{is_dub_indicator, known_native_language_codes, normalize_language_code};
+use crate::backend::imports::AudioTag;
 use crate::backend::models::{MediaItem, MediaStreamTrack};
 use crate::i18n::{Language, language, tr, trf};
 
@@ -17,6 +18,27 @@ pub struct LanguageSummary {
     pub subtitles: Vec<String>,
     /// A short description, when one can be told.
     pub tag: Option<LanguageTag>,
+    /// What its files were tagged as when they were added, once each. Surer than `tag`.
+    pub versions: Vec<AudioTag>,
+}
+
+impl LanguageSummary {
+    /// The tags to show, the files' own when they have any.
+    pub fn labels(&self) -> Vec<String> {
+        if self.versions.is_empty() {
+            return self.tag.iter().map(LanguageTag::label).collect();
+        }
+        self.versions.iter().map(|t| t.label().to_string()).collect()
+    }
+}
+
+/// The code of the language the app is in.
+pub fn own_language() -> &'static str {
+    match language() {
+        Language::BrazilianPortuguese => "por",
+        Language::French => "fre",
+        _ => "eng",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +98,7 @@ fn name_in_sentence(code: &str) -> String {
 }
 
 /// Codes that name no language.
-fn is_unknown(code: &str) -> bool {
+pub fn is_unknown(code: &str) -> bool {
     matches!(code, "" | "und" | "unk" | "mis" | "zxx" | "mul" | "qaa" | "none")
 }
 
@@ -191,7 +213,13 @@ pub fn summarize(item: &MediaItem, subtitle_pref: &str) -> Option<LanguageSummar
             .iter()
             .filter(|t| t.stream_type.eq_ignore_ascii_case("Subtitle")),
     );
-    if audio.is_empty() && subtitles.is_empty() {
+    let mut versions: Vec<AudioTag> = Vec::new();
+    for tag in item.media_sources.iter().flatten().filter_map(|s| s.audio_tag()) {
+        if !versions.contains(&tag) {
+            versions.push(tag);
+        }
+    }
+    if audio.is_empty() && subtitles.is_empty() && versions.is_empty() {
         return None;
     }
 
@@ -222,7 +250,7 @@ pub fn summarize(item: &MediaItem, subtitle_pref: &str) -> Option<LanguageSummar
         }
         _ => Some(LanguageTag::Multi),
     };
-    Some(LanguageSummary { audio, subtitles, tag })
+    Some(LanguageSummary { audio, subtitles, tag, versions })
 }
 
 /// "French, English" for at most `max` names, then "+N".

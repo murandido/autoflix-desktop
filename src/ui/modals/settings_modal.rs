@@ -1411,8 +1411,9 @@ impl Render for SettingsModal {
                                             .child(
                                                 div()
                                                     .grid()
-                                                    .grid_cols(3)
+                                                    .grid_cols(2)
                                                     .gap(px(10.))
+                                                    .child(sub_mode_card("auto", tr("Automatic"), tr("Only when the audio is in another language"), &prefs.default_subtitle_mode, cx))
                                                     .child(sub_mode_card("off", tr("Off"), tr("No subtitles by default"), &prefs.default_subtitle_mode, cx))
                                                     .child(sub_mode_card("forced", tr("Forced Only"), tr("Signs & foreign dialogue"), &prefs.default_subtitle_mode, cx))
                                                     .child(sub_mode_card("always", tr("Always On"), tr("Full subtitles automatically"), &prefs.default_subtitle_mode, cx)),

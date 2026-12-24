@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::backend::imports::AudioTag;
 use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 
@@ -856,11 +857,38 @@ impl LightCopy {
 }
 
 impl MediaSourceItem {
+    /// The tag in the file's name and what follows it, else the ones in the version's name.
+    fn tagged(&self) -> Option<(AudioTag, &str)> {
+        let file = self.path.as_deref().and_then(|p| p.rsplit(['/', '\\']).next());
+        let stem = file.and_then(|f| f.rsplit_once('.')).map(|(stem, _)| stem);
+        let end = |name| AudioTag::read(str::rsplit_once(name, " - ").map_or(name, |(_, end)| end));
+        stem.filter(|s| s.contains(" - ")).and_then(end).or_else(|| end(self.name.trim()))
+    }
+
+    /// Whether it is the dubbed, the subtitled or the dual audio file of its title.
+    pub fn audio_tag(&self) -> Option<AudioTag> {
+        self.tagged().map(|(tag, _)| tag)
+    }
+
+    /// "Dubbed", "Dubbed 720p" or "720p"; nothing for a file that is neither.
+    fn own_label(&self) -> Option<String> {
+        match (self.audio_tag(), self.light_copy()) {
+            (Some(tag), Some(light)) => Some(format!("{} {}", tag.label(), light.label())),
+            (Some(tag), None) => Some(tag.label().to_string()),
+            (None, Some(light)) => Some(light.label().to_string()),
+            (None, None) => None,
+        }
+    }
+
     /// Which of the import service's smaller copies this is, by where it was put.
     pub fn light_copy(&self) -> Option<LightCopy> {
         let path = self.path.as_deref().unwrap_or_default().replace('\\', "/");
+        let end = self.tagged().map(|(_, rest)| rest);
         let is = |folder: &str, ending: &str| {
-            path.contains(&format!("/{folder}/")) || path.ends_with(&format!(" - {ending}.mp4")) || self.name == ending
+            path.contains(&format!("/{folder}/"))
+                || path.ends_with(&format!(" - {ending}.mp4"))
+                || self.name == ending
+                || end == Some(ending)
         };
         if is("series-720p", "720p") {
             Some(LightCopy::P720)
@@ -882,6 +910,8 @@ pub struct QualityLabel {
 
 pub fn quality_labels(sources: &[MediaSourceItem]) -> Vec<QualityLabel> {
     let originals = sources.iter().filter(|s| s.light_copy().is_none()).count();
+    // A tag they all share says nothing here.
+    let mixed = sources.iter().any(|s| s.audio_tag() != sources[0].audio_tag());
     sources
         .iter()
         .map(|src| {
@@ -896,7 +926,7 @@ pub fn quality_labels(sources: &[MediaSourceItem]) -> Vec<QualityLabel> {
             };
             match src.light_copy() {
                 Some(light) => QualityLabel {
-                    name: light.label().to_string(),
+                    name: src.own_label().filter(|_| mixed).unwrap_or_else(|| light.label().to_string()),
                     detail: rate.clone().unwrap_or(spec),
                     short: size,
                 },
@@ -972,8 +1002,8 @@ fn source_detail_tag(src: &MediaSourceItem) -> Option<String> {
 
 /// How a version is labelled in pickers: its name, else its container.
 pub fn source_label(src: &MediaSourceItem) -> String {
-    if let Some(light) = src.light_copy() {
-        return light.label().to_string();
+    if let Some(label) = src.own_label() {
+        return label;
     }
     let name = src.name.trim();
     if !name.is_empty() {
@@ -1317,7 +1347,7 @@ pub struct MusicArtist {
 #[serde(rename_all = "camelCase")]
 pub struct UserMediaPreferences {
     pub preferred_audio_language: String,
-    pub default_subtitle_mode: String, // "off", "forced", "always"
+    pub default_subtitle_mode: String, // "auto", "off", "forced", "always"
     pub preferred_subtitle_language: String,
     /// Jump past intros on their own instead of offering a Skip Intro button.
     #[serde(default)]
@@ -1395,8 +1425,8 @@ impl Default for UserMediaPreferences {
     fn default() -> Self {
         Self {
             preferred_audio_language: "original".to_string(),
-            default_subtitle_mode: "off".to_string(),
-            preferred_subtitle_language: "eng".to_string(),
+            default_subtitle_mode: "auto".to_string(),
+            preferred_subtitle_language: crate::backend::languages::own_language().to_string(),
             auto_skip_intros: false,
             series_intro_choices: std::collections::BTreeMap::new(),
             auto_play_next: true,
@@ -2645,6 +2675,29 @@ mod tests {
         assert!(!entered_by_playback(Some(200.0), 70.0, 60.0));
         // Already inside (e.g. after "Undo" put the playhead at the start and it kept playing).
         assert!(!entered_by_playback(Some(62.0), 62.02, 60.0));
+    }
+
+    #[test]
+    fn tagged_files_are_told_apart_and_so_are_their_copies() {
+        let item = crate::backend::normalizer::normalize_jellyfin_item(
+            &serde_json::json!({"Id": "m", "Name": "Tropa", "Type": "Movie", "MediaSources": ([
+                "Tropa (2007) - Dublado 720p.mp4", "Tropa (2007) - Dublado.mkv", "Tropa (2007) - Legendado.mkv"
+            ].map(|f| serde_json::json!({"Id": f, "Name": f, "Path": format!("/media/movies/Tropa (2007)/{f}"), "MediaStreams": []})))}),
+            "http://server",
+        );
+        let sources = item.media_sources.as_deref().unwrap();
+        // The copy Jellyfin lists first isn't the one to play.
+        assert_eq!(sources[0].id, "Tropa (2007) - Dublado.mkv");
+        assert_eq!(sources.iter().map(|s| s.audio_tag()).collect::<Vec<_>>(), [Some(AudioTag::Dubbed), Some(AudioTag::Subtitled), Some(AudioTag::Dubbed)]);
+        assert_eq!((sources[0].light_copy(), sources[2].light_copy()), (None, Some(LightCopy::P720)));
+        assert_eq!(sources.iter().map(source_label).collect::<Vec<_>>(), ["Dubbed", "Subtitled", "Dubbed 720p"]);
+        assert_eq!(quality_labels(sources).iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Dubbed", "Subtitled", "Dubbed 720p"]);
+        // With one file and its copy, it is about size alone.
+        let alone = [sources[0].clone(), sources[2].clone()];
+        assert_eq!(quality_labels(&alone).iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Original", "720p"]);
+        let mut episode = sources[0].clone();
+        (episode.name, episode.path) = ("Dual áudio".into(), Some("/media/series-720p/D/S/D S01E01 - Dual áudio.mp4".into()));
+        assert_eq!((episode.audio_tag(), episode.light_copy()), (Some(AudioTag::Dual), Some(LightCopy::P720)));
     }
 
     #[test]

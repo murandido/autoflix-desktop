@@ -631,6 +631,9 @@ impl InbuiltPlayerView {
         if self.is_playing(&source) {
             return;
         }
+        let all = full.media_sources.as_deref().unwrap_or_default();
+        let at_source = all.iter().position(|s| s.matches(key)).unwrap_or(0);
+        let label = quality_labels(all).swap_remove(at_source).name;
         let snap = merge_player_snapshot(&self.snapshot, &prev);
         let streams = |kind: &str| -> Vec<_> {
             source.media_streams.iter().filter(|t| t.stream_type.eq_ignore_ascii_case(kind)).collect()
@@ -644,12 +647,15 @@ impl InbuiltPlayerView {
         };
         let showing_subs = snap.sub_visible && snap.tracks.iter().any(|t| t.track_type == "sub" && t.selected);
         let subtitle = if showing_subs { counterpart("sub", "Subtitle") } else { None };
-        let subtitle_lost = showing_subs && subtitle.is_none();
+        // From the dubbed file to the subtitled one, or back, the automatic choice is made anew.
+        let before = full.media_sources.iter().flatten().find(|s| self.is_playing(s)).and_then(|s| s.audio_tag());
+        let anew = before != source.audio_tag() && self.app_state.read(cx).media_prefs.default_subtitle_mode == "auto";
+        let subtitle_lost = showing_subs && subtitle.is_none() && !anew;
         let request = self.app_state.read(cx).build_inbuilt_playback_request(
             &full,
             Some(key),
             counterpart("audio", "Audio"),
-            Some(subtitle),
+            (!anew).then_some(subtitle),
             false,
         );
         let Some((mut req, source_id, is_local, method_label, played)) = request else {
@@ -694,7 +700,7 @@ impl InbuiltPlayerView {
         self.paused_since = None;
         self.reset_media_segments();
         self.start_poll_loop(false, cx);
-        let name = quality_labels(std::slice::from_ref(&source)).remove(0).name;
+        let name = label;
         self.flash(
             if subtitle_lost { trf("{}, without that subtitle", &[&name]) } else { name },
             cx,
@@ -709,11 +715,15 @@ impl InbuiltPlayerView {
         let sources = self.versions()?.media_sources.as_deref()?;
         let mut choices: Vec<_> = sources.iter().zip(quality_labels(sources)).collect();
         // The copy being watched comes first in a merged title; the menu keeps one order.
-        choices.sort_by_key(|(src, _)| match src.light_copy() {
-            None => 0,
-            Some(LightCopy::P1080) => 1,
-            Some(LightCopy::P720) => 2,
+        choices.sort_by_key(|(src, _)| {
+            let size = match src.light_copy() {
+                None => 0,
+                Some(LightCopy::P1080) => 1,
+                Some(LightCopy::P720) => 2,
+            };
+            (src.audio_tag().map(|t| t as u8), size)
         });
+        let mixed = sources.iter().any(|s| s.audio_tag() != sources[0].audio_tag());
         let rows = choices.into_iter().enumerate().map(|(i, (src, label))| {
             let active = self.is_playing(src);
             let key = src.key();
@@ -773,7 +783,7 @@ impl InbuiltPlayerView {
                         .text_size(px(menu_ft(13.5)))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::white())
-                        .child(tr("Quality")),
+                        .child(if mixed { tr("Version") } else { tr("Quality") }),
                 )
                 .children(rows),
         )

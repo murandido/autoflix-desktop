@@ -177,6 +177,11 @@ pub fn render_details_head(
     if let Some(rating) = item.official_rating.as_ref().filter(|r| !r.trim().is_empty()) {
         table = table.child(row(tr("Age rating"), rating.clone().into_any_element()));
     }
+    let own = crate::backend::languages::own_language();
+    let audio = crate::backend::languages::summarize(item, own).map(|l| l.labels()).unwrap_or_default();
+    if !audio.is_empty() {
+        table = table.child(row(tr("Audio"), audio.join(", ").into_any_element()));
+    }
     if !item.resolution.is_empty() {
         table = table.child(row(tr("Picture"), item.resolution.clone().into_any_element()));
     }

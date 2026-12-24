@@ -11,19 +11,66 @@ use crate::backend::jellyfin::JellyfinService;
 use crate::backend::normalizer::normalize_server_url;
 use crate::i18n::tr;
 
+/// What sets a file apart from others of the same title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioTag {
+    Dubbed,
+    Subtitled,
+    Dual,
+}
+
+impl AudioTag {
+    pub const ALL: [Self; 3] = [Self::Dubbed, Self::Subtitled, Self::Dual];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dubbed => tr("Dubbed"),
+            Self::Subtitled => tr("Subtitled"),
+            Self::Dual => tr("Dual audio"),
+        }
+    }
+
+    /// Reads the end of a file or version name as the server writes it: "Dublado 720p" is the
+    /// tag and "720p".
+    pub fn read(name: &str) -> Option<(Self, &str)> {
+        [("Dublado", Self::Dubbed), ("Legendado", Self::Subtitled), ("Dual áudio", Self::Dual)].into_iter().find_map(|(word, tag)| {
+            let rest = name.strip_prefix(word)?;
+            (rest.is_empty() || rest.starts_with(' ')).then(|| (tag, rest.trim_start()))
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ImportMedia {
-    Movie { title: String, year: Option<u16> },
-    Episode { title: String, year: Option<u16>, season: u16, episode: u16 },
+    Movie {
+        title: String,
+        year: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<AudioTag>,
+    },
+    Episode {
+        title: String,
+        year: Option<u16>,
+        season: u16,
+        episode: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<AudioTag>,
+    },
 }
 
 impl ImportMedia {
     pub fn label(&self) -> String {
-        match self {
-            Self::Movie { title, year: Some(y) } => format!("{title} ({y})"),
-            Self::Movie { title, year: None } => title.clone(),
+        let (Self::Movie { audio, .. } | Self::Episode { audio, .. }) = self;
+        let name = match self {
+            Self::Movie { title, year: Some(y), .. } => format!("{title} ({y})"),
+            Self::Movie { title, year: None, .. } => title.clone(),
             Self::Episode { title, season, episode, .. } => format!("{title} S{season:02}E{episode:02}"),
+        };
+        match audio {
+            Some(a) => format!("{name} - {}", a.label()),
+            None => name,
         }
     }
 }
@@ -370,6 +417,7 @@ fn is_release_tag(word: &str) -> bool {
     matches!(
         w.as_str(),
         "480p" | "720p" | "720" | "1080p" | "1080" | "2160p" | "2160" | "4k" | "bluray" | "webrip" | "web-dl" | "hdtv" | "x264" | "x265" | "h264" | "h265" | "hevc"
+            | "dublado" | "dublada" | "legendado" | "legendada"
     )
 }
 
@@ -390,6 +438,7 @@ mod tests {
         let g = guess("2012.2009.mkv");
         assert_eq!((g.title.as_str(), g.year), ("2012", Some(2009)));
         assert_eq!(guess("Clip_720p.mp4").title, "Clip");
+        assert_eq!(guess("Filme.Dublado.mkv").title, "Filme");
         assert_eq!(guess("Clip_1080_10s.mp4").title, "Clip");
         assert_eq!(guess_from_link("https://example.com/download"), None);
         assert_eq!(guess_from_link("https://example.com/Dark.S01E02"), None);
@@ -435,10 +484,10 @@ mod tests {
         let var = |k: &str| std::env::var(k).unwrap();
         let client = ImportClient::new(&var("AUTOFLIX_URL"), &var("AUTOFLIX_TOKEN"));
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None }, &[], false).await;
+            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None, audio: None }, &[], false).await;
             assert!(refused.unwrap_err().to_string().contains("torrent"));
             let title = format!("Import test {}", std::process::id());
-            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None }, &[], false).await.unwrap();
+            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None, audio: None }, &[], false).await.unwrap();
             for _ in 0..60 {
                 let jobs = client.list().await.unwrap();
                 let job = jobs.iter().find(|j| j.media.label() == title).unwrap();

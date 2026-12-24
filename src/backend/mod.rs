@@ -7,6 +7,7 @@ pub mod imports;
 pub mod inbuilt_player;
 pub mod jellyfin;
 pub mod languages;
+pub mod local_audio;
 pub mod metadata;
 pub mod models;
 pub mod mpv_runner;

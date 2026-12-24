@@ -1001,6 +1001,9 @@ pub fn normalize_jellyfin_item(item: &Value, server_url: &str) -> MediaItem {
         }
     }
 
+    // Jellyfin puts first the names with a resolution in them, and the first is the one played.
+    media_sources.sort_by_key(|s| s.light_copy().is_some());
+
     if media_streams.is_empty() && !media_sources.is_empty()
         && let Some(first_src) = media_sources.first()
             && !first_src.media_streams.is_empty() {

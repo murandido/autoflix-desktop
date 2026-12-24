@@ -2412,16 +2412,15 @@ impl CrustyFinState {
                     state.details_episode_chunk = Self::default_episode_chunk(&episodes);
                     state.details_episodes = episodes;
                     // Preselect ranked audio/subtitle for details UI
-                    let tracks = details
-                        .media_sources
-                        .as_ref()
-                        .and_then(|srcs| {
-                            state
-                                .selected_source
-                                .as_ref()
-                                .and_then(|sid| srcs.iter().find(|s| s.matches(sid)))
-                                .or_else(|| srcs.first())
-                        })
+                    let source = details.media_sources.as_ref().and_then(|srcs| {
+                        state
+                            .selected_source
+                            .as_ref()
+                            .and_then(|sid| srcs.iter().find(|s| s.matches(sid)))
+                            .or_else(|| srcs.first())
+                    });
+                    let tag = source.and_then(|s| s.audio_tag());
+                    let tracks = source
                         .map(|s| s.media_streams.as_slice())
                         .or(details.media_streams.as_deref())
                         .unwrap_or(&[]);
@@ -2437,7 +2436,7 @@ impl CrustyFinState {
                         tracks,
                         &state.media_prefs.default_subtitle_mode,
                         &state.media_prefs.preferred_subtitle_language,
-                        sel_audio_lang,
+                        audio_ranker::spoken(sel_audio_lang, tag, &state.media_prefs.preferred_subtitle_language),
                     );
                     state.selected_subtitle_stream_index = Some(sub_idx);
                 }
@@ -3326,7 +3325,11 @@ impl CrustyFinState {
                 tracks,
                 &prefs.default_subtitle_mode,
                 &prefs.preferred_subtitle_language,
-                chosen_audio_lang,
+                audio_ranker::spoken(
+                    chosen_audio_lang,
+                    selected_src.and_then(|s| s.audio_tag()),
+                    &prefs.preferred_subtitle_language,
+                ),
             ),
         };
 

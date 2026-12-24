@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use super::imports::AudioTag;
+use super::languages::is_unknown;
 use super::models::{MediaItem, MediaStreamTrack};
 
 #[derive(Debug, Clone)]
@@ -340,6 +342,17 @@ pub fn select_preferred_audio_track(
     Some(best_track.index)
 }
 
+/// The language heard, from the track or, when it doesn't say, from the file's tag. `own` is the
+/// viewer's.
+pub fn spoken<'a>(track: Option<&'a str>, tag: Option<AudioTag>, own: &'a str) -> Option<&'a str> {
+    let known = track.filter(|l| !is_unknown(&normalize_language_code(l)));
+    known.or(match tag? {
+        AudioTag::Dubbed => Some(own),
+        AudioTag::Subtitled => Some("foreign"),
+        AudioTag::Dual => None,
+    })
+}
+
 pub fn select_preferred_subtitle_track(
     tracks: &[MediaStreamTrack],
     mode: &str,
@@ -349,6 +362,7 @@ pub fn select_preferred_subtitle_track(
     if mode == "off" {
         return None;
     }
+    let asked = mode;
 
     let sub_tracks: Vec<&MediaStreamTrack> = tracks
         .iter()
@@ -360,7 +374,15 @@ pub fn select_preferred_subtitle_track(
     }
 
     let pref_norm = normalize_language_code(preferred_lang);
-    let audio_lang_norm = selected_audio_lang.map(normalize_language_code);
+    let audio_lang_norm = selected_audio_lang.map(normalize_language_code).filter(|l| !is_unknown(l));
+
+    // "auto": full subtitles only for sound in another language, and never in a third one.
+    let mode = match (mode, audio_lang_norm.as_deref()) {
+        ("auto", Some(heard)) if heard != pref_norm => "always",
+        ("auto", _) => "forced",
+        (other, _) => other,
+    };
+    let own_only = asked == "auto";
 
     // If mode is forced, look for forced subtitle matching preferred language
     if mode == "forced" {
@@ -391,6 +413,7 @@ pub fn select_preferred_subtitle_track(
 
     // If audio is in a foreign language and user prefers English/native, pick first default sub
     if let Some(alang) = audio_lang_norm
+        && !own_only
         && alang != pref_norm {
             for t in &sub_tracks {
                 if t.is_default.unwrap_or(false) {
@@ -459,6 +482,28 @@ mod tests {
             height: None,
             is_external: external,
         }
+    }
+
+    #[test]
+    fn automatic_subtitles_follow_the_sound() {
+        let pick = |tracks: &[MediaStreamTrack], heard| select_preferred_subtitle_track(tracks, "auto", "por", heard);
+        let both = [sub(2, Some("eng"), false, false), sub(3, Some("por"), false, true)];
+        assert_eq!(pick(&both, Some("eng")), Some(3));
+        assert_eq!(pick(&both, Some("pt-BR")), None);
+        // Not knowing what is heard, nothing covers the picture.
+        assert_eq!((pick(&both, None), pick(&both, Some("und"))), (None, None));
+        // Dubbed, only the foreign lines; and never subtitles in a third language.
+        assert_eq!(pick(&[sub(3, Some("por"), false, false), sub(4, Some("por"), true, false)], Some("por")), Some(4));
+        assert_eq!(pick(&[sub(2, Some("eng"), false, false)], Some("jpn")), None);
+        assert_eq!(pick(&[sub(2, None, false, true)], Some("jpn")), Some(2));
+    }
+
+    #[test]
+    fn the_tag_speaks_for_a_track_without_a_language() {
+        assert_eq!(spoken(Some("eng"), Some(AudioTag::Dubbed), "por"), Some("eng"));
+        assert_eq!(spoken(Some("und"), Some(AudioTag::Dubbed), "por"), Some("por"));
+        assert_eq!(spoken(None, Some(AudioTag::Subtitled), "por"), Some("foreign"));
+        assert_eq!(spoken(None, None, "por"), None);
     }
 
     #[test]

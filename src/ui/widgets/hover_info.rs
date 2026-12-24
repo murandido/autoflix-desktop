@@ -220,9 +220,9 @@ fn panel(item: &MediaItem, info: &HoverInfo, card: Bounds<Pixels>) -> AnyElement
                     .flex()
                     .flex_col()
                     .gap(px(s(4.)))
-                    .when_some(l.tag.as_ref(), |d, tag| {
+                    .when(!l.labels().is_empty(), |d| {
                         d.child(
-                            div().flex().child(
+                            div().flex().flex_wrap().gap(px(s(4.))).children(l.labels().into_iter().map(|tag| {
                                 div()
                                     .px(px(s(8.)))
                                     .py(px(s(2.)))
@@ -233,8 +233,8 @@ fn panel(item: &MediaItem, info: &HoverInfo, card: Bounds<Pixels>) -> AnyElement
                                     .text_size(px(t(11.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::emerald_light())
-                                    .child(tag.label()),
-                            ),
+                                    .child(tag)
+                            })),
                         )
                     })
                     .when(!l.audio.is_empty(), |d| {
