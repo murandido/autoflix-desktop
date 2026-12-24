@@ -83,24 +83,24 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist\win_pkg -Force | Out-Null
-          Copy-Item target\x86_64-pc-windows-msvc\release\crustyfin.exe dist\CrustyFin.exe -Force
-          Copy-Item dist\CrustyFin.exe dist\win_pkg\CrustyFin.exe -Force
+          Copy-Item target\x86_64-pc-windows-msvc\release\autoflix.exe dist\Autoflix.exe -Force
+          Copy-Item dist\Autoflix.exe dist\win_pkg\Autoflix.exe -Force
           Copy-Item dist\mpv_win\extracted\mpv.exe dist\win_pkg\mpv.exe -Force
           if (Test-Path dist\mpv_win\extracted\vulkan-1.dll) {
             Copy-Item dist\mpv_win\extracted\vulkan-1.dll dist\win_pkg\vulkan-1.dll -Force
           }
-          # The inbuilt player finds libmpv beside CrustyFin.exe; Settings reads its version from
+          # The inbuilt player finds libmpv beside Autoflix.exe; Settings reads its version from
           # .libmpv-version, since mpv.exe can be updated on its own.
           Copy-Item dist\mpv_win\libmpv\libmpv-2.dll dist\win_pkg\libmpv-2.dll -Force
           Set-Content -Path dist\win_pkg\.libmpv-version -Value $env:MPV_TAG -NoNewline
-          Compress-Archive -Path dist\win_pkg\* -DestinationPath dist\CrustyFin-windows-x86_64.zip -Force
+          Compress-Archive -Path dist\win_pkg\* -DestinationPath dist\Autoflix-windows-x86_64.zip -Force
           $packed = (Get-ChildItem dist\win_pkg -Force).Name -join ', '
           Write-Output "Packaged: $packed"
 
       - name: Play through the bundled libmpv
         shell: pwsh
         run: |
-          $env:CRUSTYFIN_TEST_LIBMPV = (Resolve-Path dist\win_pkg\libmpv-2.dll).Path
+          $env:AUTOFLIX_TEST_LIBMPV = (Resolve-Path dist\win_pkg\libmpv-2.dll).Path
           $out = cargo test --locked -- a_named_libmpv_plays_audio_and_renders_video | Out-String
           Write-Output $out
           if ($LASTEXITCODE -ne 0) { throw "The libmpv playback test failed" }
@@ -109,10 +109,10 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: CrustyFin-windows-x86_64
+          name: Autoflix-windows-x86_64
           path: |
-            dist/CrustyFin.exe
-            dist/CrustyFin-windows-x86_64.zip
+            dist/Autoflix.exe
+            dist/Autoflix-windows-x86_64.zip
 
   build-macos:
     name: macOS (${{ matrix.arch_label }})
@@ -189,20 +189,20 @@ jobs:
 
       - name: Create .app bundle and .dmg
         run: |
-          mkdir -p dist/CrustyFin.app/Contents/MacOS
-          mkdir -p dist/CrustyFin.app/Contents/Resources
+          mkdir -p dist/Autoflix.app/Contents/MacOS
+          mkdir -p dist/Autoflix.app/Contents/Resources
           mkdir -p dist/dmg_stage
-          mkdir -p dist/CrustyFin.iconset
+          mkdir -p dist/Autoflix.iconset
 
-          cp "target/${{ matrix.rust_target }}/release/crustyfin" dist/CrustyFin.app/Contents/MacOS/crustyfin
-          chmod +x dist/CrustyFin.app/Contents/MacOS/crustyfin
+          cp "target/${{ matrix.rust_target }}/release/autoflix" dist/Autoflix.app/Contents/MacOS/autoflix
+          chmod +x dist/Autoflix.app/Contents/MacOS/autoflix
 
-          cp -R dist/mpv_extracted/mpv.app dist/CrustyFin.app/Contents/Resources/mpv.app
+          cp -R dist/mpv_extracted/mpv.app dist/Autoflix.app/Contents/Resources/mpv.app
 
           # libmpv and the libraries it loads find each other through @rpath, which in these
           # builds points into their build machine's /nix/store. Point each one at its own folder
           # instead, then re-sign it: editing load commands voids the signature.
-          FW=dist/CrustyFin.app/Contents/Frameworks
+          FW=dist/Autoflix.app/Contents/Frameworks
           mkdir -p "$FW"
           cp dist/libmpv/*.dylib "$FW/"
           for lib in "$FW"/*.dylib; do
@@ -219,36 +219,36 @@ jobs:
           MPV_VERSION=$(strings -a "$FW/libmpv.dylib" |
             awk '!v && /^mpv v?[0-9]+\.[0-9]+\.[0-9]+/ { match($0, /[0-9]+\.[0-9]+\.[0-9]+/); v = "v" substr($0, RSTART, RLENGTH) } END { print v }')
           test -n "$MPV_VERSION"
-          echo "$MPV_VERSION" > dist/CrustyFin.app/Contents/Resources/libmpv-version
+          echo "$MPV_VERSION" > dist/Autoflix.app/Contents/Resources/libmpv-version
 
-          cp packaging/macos/Info.plist dist/CrustyFin.app/Contents/Info.plist
+          cp packaging/macos/Info.plist dist/Autoflix.app/Contents/Info.plist
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" dist/CrustyFin.app/Contents/Info.plist
-            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" dist/CrustyFin.app/Contents/Info.plist
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" dist/Autoflix.app/Contents/Info.plist
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" dist/Autoflix.app/Contents/Info.plist
           fi
 
-          sips -z 16 16     packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_16x16.png >/dev/null
-          sips -z 32 32     packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_16x16@2x.png >/dev/null
-          sips -z 32 32     packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_32x32.png >/dev/null
-          sips -z 64 64     packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_32x32@2x.png >/dev/null
-          sips -z 128 128   packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_128x128.png >/dev/null
-          sips -z 256 256   packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_128x128@2x.png >/dev/null
-          sips -z 256 256   packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_256x256.png >/dev/null
-          sips -z 512 512   packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_256x256@2x.png >/dev/null
-          sips -z 512 512   packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_512x512.png >/dev/null
-          sips -z 1024 1024 packaging/macos/icon.png --out dist/CrustyFin.iconset/icon_512x512@2x.png >/dev/null
-          iconutil -c icns dist/CrustyFin.iconset -o dist/CrustyFin.app/Contents/Resources/CrustyFin.icns
+          sips -z 16 16     packaging/macos/icon.png --out dist/Autoflix.iconset/icon_16x16.png >/dev/null
+          sips -z 32 32     packaging/macos/icon.png --out dist/Autoflix.iconset/icon_16x16@2x.png >/dev/null
+          sips -z 32 32     packaging/macos/icon.png --out dist/Autoflix.iconset/icon_32x32.png >/dev/null
+          sips -z 64 64     packaging/macos/icon.png --out dist/Autoflix.iconset/icon_32x32@2x.png >/dev/null
+          sips -z 128 128   packaging/macos/icon.png --out dist/Autoflix.iconset/icon_128x128.png >/dev/null
+          sips -z 256 256   packaging/macos/icon.png --out dist/Autoflix.iconset/icon_128x128@2x.png >/dev/null
+          sips -z 256 256   packaging/macos/icon.png --out dist/Autoflix.iconset/icon_256x256.png >/dev/null
+          sips -z 512 512   packaging/macos/icon.png --out dist/Autoflix.iconset/icon_256x256@2x.png >/dev/null
+          sips -z 512 512   packaging/macos/icon.png --out dist/Autoflix.iconset/icon_512x512.png >/dev/null
+          sips -z 1024 1024 packaging/macos/icon.png --out dist/Autoflix.iconset/icon_512x512@2x.png >/dev/null
+          iconutil -c icns dist/Autoflix.iconset -o dist/Autoflix.app/Contents/Resources/Autoflix.icns
 
-          codesign --force --deep --sign - dist/CrustyFin.app
+          codesign --force --deep --sign - dist/Autoflix.app
 
-          APP_ZIP="dist/CrustyFin-macos-${{ matrix.arch_label }}.app.zip"
-          DMG_OUT="dist/CrustyFin-macos-${{ matrix.arch_label }}.dmg"
-          ditto -c -k --sequesterRsrc --keepParent dist/CrustyFin.app "$APP_ZIP"
-          cp -R dist/CrustyFin.app dist/dmg_stage/CrustyFin.app
+          APP_ZIP="dist/Autoflix-macos-${{ matrix.arch_label }}.app.zip"
+          DMG_OUT="dist/Autoflix-macos-${{ matrix.arch_label }}.dmg"
+          ditto -c -k --sequesterRsrc --keepParent dist/Autoflix.app "$APP_ZIP"
+          cp -R dist/Autoflix.app dist/dmg_stage/Autoflix.app
           ln -s /Applications dist/dmg_stage/Applications
           hdiutil create \
-            -volname "CrustyFin" \
+            -volname "Autoflix" \
             -srcfolder dist/dmg_stage \
             -ov -format UDZO \
             "$DMG_OUT"
@@ -258,18 +258,18 @@ jobs:
           # The app only uses the bundled mpv.app from MPV_BUILDS_MIN_MACOS on (mpv_runner.rs), so
           # that has to match the mpv build pinned above. Bump both together.
           want=$(sed -n 's/^const MPV_BUILDS_MIN_MACOS: u64 = \([0-9][0-9]*\);$/\1/p' src/backend/mpv_runner.rs)
-          got=$(otool -l dist/CrustyFin.app/Contents/Resources/mpv.app/Contents/MacOS/mpv |
+          got=$(otool -l dist/Autoflix.app/Contents/Resources/mpv.app/Contents/MacOS/mpv |
             awk '$1 == "cmd" && $2 == "LC_BUILD_VERSION" { f = 1 } f && $1 == "minos" { print $2; exit }')
-          echo "Bundled mpv needs macOS ${got}; CrustyFin uses it from macOS ${want}"
+          echo "Bundled mpv needs macOS ${got}; Autoflix uses it from macOS ${want}"
           test -n "$want" && test "${got%%.*}" = "$want"
 
       - name: Check the bundled libmpv's signatures
-        run: codesign --verify --strict --verbose=2 dist/CrustyFin.app/Contents/Frameworks/*.dylib
+        run: codesign --verify --strict --verbose=2 dist/Autoflix.app/Contents/Frameworks/*.dylib
 
       - name: Play through the bundled libmpv (Apple Silicon host)
         if: matrix.arch_label == 'arm64'
         run: |
-          out=$(CRUSTYFIN_TEST_LIBMPV="$PWD/dist/CrustyFin.app/Contents/Frameworks/libmpv.dylib" \
+          out=$(AUTOFLIX_TEST_LIBMPV="$PWD/dist/Autoflix.app/Contents/Frameworks/libmpv.dylib" \
             cargo test --locked -- a_named_libmpv_plays_audio_and_renders_video 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           # A renamed test would match nothing and pass; require that it ran.
@@ -277,10 +277,10 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: CrustyFin-macos-${{ matrix.arch_label }}
+          name: Autoflix-macos-${{ matrix.arch_label }}
           path: |
-            dist/CrustyFin-macos-${{ matrix.arch_label }}.dmg
-            dist/CrustyFin-macos-${{ matrix.arch_label }}.app.zip
+            dist/Autoflix-macos-${{ matrix.arch_label }}.dmg
+            dist/Autoflix-macos-${{ matrix.arch_label }}.app.zip
 
   build-linux:
     name: Linux (x86_64)
@@ -330,12 +330,12 @@ jobs:
           sudo apt-get install -y libmpv2
           LIB=$(dpkg -L libmpv2 | awk '/\/libmpv\.so\.2$/ && !p { p = $0 } END { print p }')
           test -n "$LIB"
-          out=$(CRUSTYFIN_TEST_LIBMPV="$LIB" cargo test --locked -- a_named_libmpv_plays_audio_and_renders_video 2>&1) || { echo "$out"; exit 1; }
+          out=$(AUTOFLIX_TEST_LIBMPV="$LIB" cargo test --locked -- a_named_libmpv_plays_audio_and_renders_video 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           # A renamed test would match nothing and pass; require that it ran.
           echo "$out" | grep "test result: ok. 1 passed"
 
-      # The desktop's media controls talk to CrustyFin over D-Bus; the test runs a bus of its own.
+      # The desktop's media controls talk to Autoflix over D-Bus; the test runs a bus of its own.
       - name: Answer the desktop's media controls (MPRIS)
         run: |
           out=$(cargo test --locked -- mpris_shows_what_plays --nocapture 2>&1) || { echo "$out"; exit 1; }
@@ -350,7 +350,7 @@ jobs:
       # A runner upgrade once raised this to 2.43 and the binary stopped starting on most distros.
       - name: Check the binary still runs on glibc 2.39
         run: |
-          need=$(objdump -T target/x86_64-unknown-linux-gnu/release/crustyfin |
+          need=$(objdump -T target/x86_64-unknown-linux-gnu/release/autoflix |
             grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
           echo "Newest glibc the binary needs: $need"
           test "$(printf '%s\n' "$need" 2.39 | sort -V | tail -1)" = 2.39
@@ -358,17 +358,17 @@ jobs:
       - name: Package Linux artifacts
         run: |
           mkdir -p dist/linux_pkg
-          cp target/x86_64-unknown-linux-gnu/release/crustyfin dist/linux_pkg/crustyfin
-          chmod +x dist/linux_pkg/crustyfin
+          cp target/x86_64-unknown-linux-gnu/release/autoflix dist/linux_pkg/autoflix
+          chmod +x dist/linux_pkg/autoflix
           cp LICENSE dist/linux_pkg/LICENSE
-          cp packaging/macos/icon.png dist/linux_pkg/crustyfin.png
-          cp packaging/linux/com.crustyfin.desktop.desktop dist/linux_pkg/
+          cp packaging/macos/icon.png dist/linux_pkg/autoflix.png
+          cp packaging/linux/io.github.murandido.autoflix.desktop dist/linux_pkg/
           install -m755 packaging/linux/install.sh dist/linux_pkg/install.sh
           cat << 'EOF' > dist/linux_pkg/README.txt
-          CrustyFin for Linux (x86_64)
+          Autoflix for Linux (x86_64)
 
           Run without installing:
-            ./crustyfin
+            ./autoflix
 
           Install for your user (app menu entry and dock icon):
             ./install.sh
@@ -384,7 +384,7 @@ jobs:
               Fedora:        sudo dnf install mpv mpv-libs
               Arch Linux:    sudo pacman -S mpv
           EOF
-          tar -czf dist/CrustyFin-linux-x86_64.tar.gz -C dist/linux_pkg .
+          tar -czf dist/Autoflix-linux-x86_64.tar.gz -C dist/linux_pkg .
 
       # The same app as one file to download and run. Like the tarball it uses the system's
       # libmpv, which the player loads at run time. Both tools are pinned by checksum.
@@ -402,23 +402,23 @@ jobs:
           echo "$APPIMAGETOOL_SHA256  dist/appimage_tools/appimagetool" | sha256sum -c -
           echo "$RUNTIME_SHA256  dist/appimage_tools/runtime" | sha256sum -c -
           chmod +x dist/appimage_tools/appimagetool
-          install -m755 target/x86_64-unknown-linux-gnu/release/crustyfin dist/AppDir/usr/bin/crustyfin
+          install -m755 target/x86_64-unknown-linux-gnu/release/autoflix dist/AppDir/usr/bin/autoflix
           install -m755 packaging/linux/AppRun dist/AppDir/AppRun
-          install -m644 packaging/macos/icon.png dist/AppDir/crustyfin.png
-          install -m644 packaging/linux/com.crustyfin.desktop.desktop dist/AppDir/com.crustyfin.desktop.desktop
+          install -m644 packaging/macos/icon.png dist/AppDir/autoflix.png
+          install -m644 packaging/linux/io.github.murandido.autoflix.desktop dist/AppDir/io.github.murandido.autoflix.desktop
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 dist/appimage_tools/appimagetool --no-appstream \
-            --runtime-file dist/appimage_tools/runtime dist/AppDir dist/CrustyFin-x86_64.AppImage
+            --runtime-file dist/appimage_tools/runtime dist/AppDir dist/Autoflix-x86_64.AppImage
           # The image must open and hold the binary just built.
-          (cd dist && ./CrustyFin-x86_64.AppImage --appimage-extract usr/bin/crustyfin >/dev/null)
-          cmp dist/squashfs-root/usr/bin/crustyfin target/x86_64-unknown-linux-gnu/release/crustyfin
+          (cd dist && ./Autoflix-x86_64.AppImage --appimage-extract usr/bin/autoflix >/dev/null)
+          cmp dist/squashfs-root/usr/bin/autoflix target/x86_64-unknown-linux-gnu/release/autoflix
           rm -rf dist/squashfs-root
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: CrustyFin-linux-x86_64
+          name: Autoflix-linux-x86_64
           path: |
-            dist/CrustyFin-linux-x86_64.tar.gz
-            dist/CrustyFin-x86_64.AppImage
+            dist/Autoflix-linux-x86_64.tar.gz
+            dist/Autoflix-x86_64.AppImage
 
   publish-release:
     name: Publish GitHub Release
@@ -440,7 +440,7 @@ jobs:
       - name: Generate SHA-256 Checksums
         working-directory: release-assets
         run: |
-          sha256sum CrustyFin* > SHA256SUMS.txt
+          sha256sum Autoflix* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Build Release Notes from CHANGELOG.md
@@ -452,12 +452,12 @@ jobs:
           generate_release_notes: true
           body_path: release-body.md
           files: |
-            release-assets/CrustyFin.exe
-            release-assets/CrustyFin-windows-x86_64.zip
-            release-assets/CrustyFin-macos-arm64.dmg
-            release-assets/CrustyFin-macos-arm64.app.zip
-            release-assets/CrustyFin-macos-x64.dmg
-            release-assets/CrustyFin-macos-x64.app.zip
-            release-assets/CrustyFin-linux-x86_64.tar.gz
-            release-assets/CrustyFin-x86_64.AppImage
+            release-assets/Autoflix.exe
+            release-assets/Autoflix-windows-x86_64.zip
+            release-assets/Autoflix-macos-arm64.dmg
+            release-assets/Autoflix-macos-arm64.app.zip
+            release-assets/Autoflix-macos-x64.dmg
+            release-assets/Autoflix-macos-x64.app.zip
+            release-assets/Autoflix-linux-x86_64.tar.gz
+            release-assets/Autoflix-x86_64.AppImage
             release-assets/SHA256SUMS.txt

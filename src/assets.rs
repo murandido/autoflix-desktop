@@ -95,7 +95,6 @@ mod tests {
     fn embeds_brand_logo_assets() {
         let svg = EmbeddedAssets::get("logo.svg").expect("logo.svg must be embedded");
         let svg_str = std::str::from_utf8(svg.data.as_ref()).expect("logo.svg must be UTF-8");
-        assert!(svg_str.contains("finGradient1"));
-        assert!(svg_str.contains("finGradient2"));
+        assert!(svg_str.contains("#FFB000"));
     }
 }

@@ -710,7 +710,7 @@ impl JellyfinService {
             .map(|t| format!(", Token=\"{}\"", t))
             .unwrap_or_default();
         let auth_str = format!(
-            "MediaBrowser Client=\"CrustyFin\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\"{}",
+            "MediaBrowser Client=\"Autoflix\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\"{}",
             dev_name,
             dev_id,
             env!("CARGO_PKG_VERSION"),
@@ -1396,7 +1396,7 @@ impl JellyfinService {
             "AllowAudioStreamCopy": true,
             "MaxStreamingBitrate": 200_000_000,
             "DeviceProfile": {
-                "Name": "CrustyFin",
+                "Name": "Autoflix",
                 "MaxStreamingBitrate": 200_000_000,
                 "DirectPlayProfiles": [{ "Type": "Video" }, { "Type": "Audio" }],
                 "TranscodingProfiles": [{

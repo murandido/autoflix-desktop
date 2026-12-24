@@ -205,7 +205,7 @@ pub fn default_cache_dir() -> PathBuf {
         })
         .unwrap_or_else(private_temp_fallback_base);
 
-    base.join("CrustyFin")
+    base.join("Autoflix")
 }
 
 fn private_temp_fallback_base() -> PathBuf {
@@ -217,6 +217,26 @@ fn private_temp_fallback_base() -> PathBuf {
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     std::env::temp_dir().join(format!("crustyfin-{}", sanitized))
+}
+
+/// The database of the CrustyFin install Autoflix grew out of, beside our own data folder.
+fn crustyfin_database(dir: &Path) -> Option<PathBuf> {
+    (dir.file_name()? == "Autoflix")
+        .then(|| dir.with_file_name("CrustyFin").join("crustyfin_cache.db"))
+        .filter(|p| p.is_file())
+}
+
+/// Copies a database, with what its write-ahead log still holds. `from` is only read, so CrustyFin
+/// goes on working beside Autoflix.
+fn copy_database(from: &Path, to: &Path) -> Result<()> {
+    let old = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let target = to.to_str().ok_or_else(|| anyhow::anyhow!("the data folder's name is not text"))?;
+    let copied = old.execute("VACUUM INTO ?1", [target]);
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied?;
+    Ok(())
 }
 
 pub fn profile_scoped_key(server_url: &str, user_id_or_name: &str) -> String {
@@ -247,7 +267,15 @@ impl CacheManager {
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
 
-        let db_path = dir.join("crustyfin_cache.db");
+        let db_path = dir.join("autoflix.db");
+        if !db_path.exists()
+            && let Some(old) = crustyfin_database(&dir)
+        {
+            match copy_database(&old, &db_path) {
+                Ok(()) => log::info!("Brought sign-ins and settings over from CrustyFin"),
+                Err(err) => log::warn!("Could not bring CrustyFin's settings over: {err:#}"),
+            }
+        }
         let conn = Connection::open(&db_path)?;
         #[cfg(unix)]
         {
@@ -1313,6 +1341,17 @@ impl CacheManager {
             .flatten()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        // Settings brought over from CrustyFin may name an external player. Autoflix starts with
+        // its own; an external one chosen here afterwards stays.
+        if matches!(self.get_setting("starts_with_own_player"), Ok(None)) {
+            settings.playback_mode = super::models::PlaybackEngineMode::Inbuilt;
+            let saved = self
+                .set_mpv_settings(&settings)
+                .and_then(|()| self.set_setting("starts_with_own_player", "1"));
+            if let Err(err) = saved {
+                log::warn!("Could not save the choice of player: {err:#}");
+            }
+        }
         settings.hwdec = super::models::HwdecCapabilities::detect()
             .resolve_hwdec(&settings.hwdec)
             .to_string();
@@ -1873,5 +1912,37 @@ mod tests {
         assert!(cache.get_saved_profiles().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn a_first_start_brings_crustyfins_settings_over_and_leaves_them_there() {
+        let base = std::env::temp_dir().join(format!("autoflix_migration_{}", std::process::id()));
+        let old_dir = base.join("CrustyFin");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        let old = Connection::open(old_dir.join("crustyfin_cache.db")).unwrap();
+        old.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings VALUES ('kept', 'yes');",
+        )
+        .unwrap();
+        let cache = CacheManager::new(base.join("Autoflix")).unwrap();
+        assert_eq!(cache.get_setting("kept").unwrap().as_deref(), Some("yes"));
+        cache.set_setting("kept", "changed").unwrap();
+        // An external player chosen in CrustyFin doesn't come along; one chosen here stays.
+        use crate::backend::models::{MpvEngineSettings, PlaybackEngineMode};
+        let external =
+            MpvEngineSettings { playback_mode: PlaybackEngineMode::External, ..Default::default() };
+        cache.set_mpv_settings(&external).unwrap();
+        assert_eq!(cache.get_mpv_settings().playback_mode, PlaybackEngineMode::Inbuilt);
+        cache.set_mpv_settings(&external).unwrap();
+        assert_eq!(cache.get_mpv_settings().playback_mode, PlaybackEngineMode::External);
+        // The next start keeps ours, and CrustyFin still has its own.
+        let again = CacheManager::new(base.join("Autoflix")).unwrap();
+        assert_eq!(again.get_setting("kept").unwrap().as_deref(), Some("changed"));
+        let theirs: String =
+            old.query_row("SELECT value FROM app_settings", [], |r| r.get(0)).unwrap();
+        assert_eq!(theirs, "yes");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

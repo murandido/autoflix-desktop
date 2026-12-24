@@ -33,7 +33,7 @@ const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.crustyfin";
 /// The launcher's name without `.desktop`, from packaging/linux.
-const DESKTOP_ENTRY: &str = "com.crustyfin.desktop";
+const DESKTOP_ENTRY: &str = "io.github.murandido.autoflix";
 /// The speeds the player offers.
 const MINIMUM_RATE: f64 = 0.75;
 const MAXIMUM_RATE: f64 = 2.0;
@@ -230,7 +230,7 @@ impl Root {
 
     #[zbus(property(emits_changed_signal = "const"))]
     fn identity(&self) -> String {
-        "CrustyFin".into()
+        "Autoflix".into()
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -324,7 +324,7 @@ impl Player {
 
     fn open_uri(&self, _uri: String) -> zbus::fdo::Result<()> {
         Err(zbus::fdo::Error::NotSupported(
-            "CrustyFin plays from its own library".into(),
+            "Autoflix plays from its own library".into(),
         ))
     }
 
@@ -957,7 +957,7 @@ mod tests {
         controls.show(Some(&episode(true, 100.0)));
         eventually("the bus name", || on_bus().then_some(()));
         let signals = signals(&client);
-        assert_eq!(root_text(&client, "Identity").as_deref(), Some("CrustyFin"));
+        assert_eq!(root_text(&client, "Identity").as_deref(), Some("Autoflix"));
         assert_eq!(
             root_text(&client, "DesktopEntry").as_deref(),
             Some(DESKTOP_ENTRY)

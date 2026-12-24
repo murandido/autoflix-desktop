@@ -2123,7 +2123,7 @@ impl ProfileSwitcherModal {
                     )
                 } else {
                     (
-                        trf("Signing in switches CrustyFin to {}.", &[&target_label]),
+                        trf("Signing in switches Autoflix to {}.", &[&target_label]),
                         trf("Combine it with {} instead", &[&active_label]),
                     )
                 };
@@ -2474,12 +2474,12 @@ impl ProfileSwitcherModal {
             .child(field(
                 tr("Name"),
                 self.srv_name_input.clone(),
-                Some(tr("Optional. How the server appears in CrustyFin.")),
+                Some(tr("Optional. How the server appears in Autoflix.")),
             ))
             .child(field(
                 tr("Other address"),
                 self.srv_alt_input.clone(),
-                Some(tr("Optional. If you reach this server differently at home and away (say 192.168.1.20 and jellyfin.example.com), add the other one. CrustyFin uses the home address when it can.")),
+                Some(tr("Optional. If you reach this server differently at home and away (say 192.168.1.20 and jellyfin.example.com), add the other one. Autoflix uses the home address when it can.")),
             ))
             .when(insecure, |col| {
                 col.child(

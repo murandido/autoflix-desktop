@@ -1,7 +1,7 @@
 [package]
-name = "crustyfin"
+name = "autoflix"
 version = "0.9.7"
-description = "CrustyFin — Fast Native Jellyfin Desktop Client with GPUI & MPV Engine"
+description = "Autoflix: a video store of your own, for Jellyfin"
 edition = "2024"
 
 [dependencies]

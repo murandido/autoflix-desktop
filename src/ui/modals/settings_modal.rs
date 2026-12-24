@@ -3165,7 +3165,7 @@ impl Render for SettingsModal {
                                                 div()
                                                     .text_size(px(crate::ui::theme::ft(11.)))
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, CrustyFin asks whether to skip that show's intros automatically.")),
+                                                    .child(tr("Uses the intro timestamps your server provides, for example from the Intro Skipper plugin. Applies to the built-in player. When you skip an intro yourself, Autoflix asks whether to skip that show's intros automatically.")),
                                             )
                                             .when(!prefs.series_intro_choices.is_empty(), |col| {
                                                 let mut shows: Vec<_> = prefs
@@ -4096,7 +4096,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(metrics.t(11.)))
                                                     .text_color(colors::text_muted())
                                                     .child(if is_inbuilt_mode {
-                                                        tr("Streams video directly inside the CrustyFin window using libmpv with integrated seek, audio, and subtitle controls.")
+                                                        tr("Streams video directly inside the Autoflix window using libmpv with integrated seek, audio, and subtitle controls.")
                                                     } else {
                                                         tr("Launches an external player installed on your machine (MPV, VLC, MPC-HC, PotPlayer, IINA, or a custom binary).")
                                                     }),
@@ -5837,7 +5837,7 @@ mod tests {
     #[test]
     fn ellipsize_middle_keeps_head_and_file_name() {
         assert_eq!(ellipsize_middle("short", 20), "short");
-        let p = "Library: C:/Users/Someone Long/AppData/Local/CrustyFin/bin/libmpv-2.dll";
+        let p = "Library: C:/Users/Someone Long/AppData/Local/Autoflix/bin/libmpv-2.dll";
         let out = ellipsize_middle(p, 40);
         assert_eq!(out.chars().count(), 40);
         assert!(out.starts_with("Library: C:"));

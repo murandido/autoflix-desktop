@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Autoflix
+Comment=A video store of your own, for Jellyfin
+Comment[pt_BR]=Sua locadora particular, para Jellyfin
+Exec=autoflix
+Icon=autoflix
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupWMClass=io.github.murandido.autoflix

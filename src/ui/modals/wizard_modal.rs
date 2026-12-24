@@ -458,7 +458,7 @@ impl Render for StartupWizardModal {
                                                                     .text_size(px(crate::ui::theme::ft(16.)))
                                                                     .font_weight(gpui::FontWeight::BLACK)
                                                                     .text_color(colors::text_primary())
-                                                                    .child(tr("CrustyFin Setup")),
+                                                                    .child(tr("Autoflix Setup")),
                                                             )
                                                             .child(
                                                                 div()
@@ -546,7 +546,7 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(13.)))
                             .line_height(px(crate::ui::theme::flh(19.)))
                             .text_color(colors::text_muted())
-                            .child(tr("Enter the address you use to reach Jellyfin. If you reach it differently at home and away, add the other address too; CrustyFin uses the home one when it can.")),
+                            .child(tr("Enter the address you use to reach Jellyfin. If you reach it differently at home and away, add the other address too; Autoflix uses the home one when it can.")),
                     ),
             )
             .child(
@@ -1316,7 +1316,7 @@ impl StartupWizardModal {
                         this.launch_crustyfin(cx);
                     }))
                     .child(icon(IconName::PlayFilled, 14., colors::on_accent()))
-                    .child(tr("Launch CrustyFin")),
+                    .child(tr("Launch Autoflix")),
             )
     }
 }

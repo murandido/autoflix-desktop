@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>CrustyFin</string>
+    <string>Autoflix</string>
     <key>CFBundleExecutable</key>
-    <string>crustyfin</string>
+    <string>autoflix</string>
     <key>CFBundleIconFile</key>
-    <string>CrustyFin.icns</string>
+    <string>Autoflix.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>com.crustyfin.desktop</string>
+    <string>io.github.murandido.autoflix</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>CrustyFin</string>
+    <string>Autoflix</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

@@ -459,7 +459,7 @@ impl CrustyFinState {
             Err(err) => {
                 // Don't brick startup on a locked/corrupt/unwritable database: run with a
                 // temporary in-memory cache and tell the user their settings won't persist.
-                log::error!("Failed to open CrustyFin cache database: {err:#}");
+                log::error!("Failed to open Autoflix cache database: {err:#}");
                 cache_open_error = Some(format!("{err}"));
                 CacheManager::new_in_memory(&cache_dir)
                     .expect("in-memory SQLite cache must always be constructible")
@@ -646,7 +646,7 @@ impl CrustyFinState {
         if let Some(err) = cache_open_error {
             state.show_toast(
                 trf(
-                    "Couldn't open the CrustyFin database ({}). Running with a temporary cache, so sign-ins and settings won't be saved this session.",
+                    "Couldn't open the Autoflix database ({}). Running with a temporary cache, so sign-ins and settings won't be saved this session.",
                     &[&err],
                 ),
                 true,
