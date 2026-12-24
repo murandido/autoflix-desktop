@@ -34,6 +34,7 @@ impl Language {
 
     /// The language the system is set to, on platforms that say so in the environment, when the
     /// interface has it.
+    #[allow(dead_code)]
     pub fn from_system() -> Option<Self> {
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()

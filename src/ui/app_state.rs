@@ -467,14 +467,13 @@ impl CrustyFinState {
         });
         let client_dev_id = cache.get_or_create_device_id();
         set_client_device_id(&client_dev_id);
-        // Until one is chosen in Settings, the interface follows the system. Tests compare English
-        // text, whatever machine they run on.
+        // Until one is chosen in Settings, Autoflix speaks Portuguese. Tests compare English text.
         if let Some(lang) = cache
             .get_setting(UI_LANGUAGE_KEY)
             .ok()
             .flatten()
             .and_then(|code| crate::i18n::Language::from_code(&code))
-            .or_else(|| if cfg!(test) { None } else { crate::i18n::Language::from_system() })
+            .or_else(|| (!cfg!(test)).then_some(crate::i18n::Language::BrazilianPortuguese))
         {
             crate::i18n::set_language(lang);
         }
@@ -3551,9 +3550,9 @@ impl CrustyFinState {
         };
 
         let method_label = if is_audio {
-            "DirectPlay (Audio Stream)".to_string()
+            tr("Direct Play (audio)").to_string()
         } else {
-            "DirectPlay".to_string()
+            tr("Direct Play").to_string()
         };
 
         let req = InbuiltPlaybackRequest {
