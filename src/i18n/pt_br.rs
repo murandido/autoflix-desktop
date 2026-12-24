@@ -973,4 +973,10 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("Screenshot", "Captura de tela"),
     ("Menu", "Menu"),
     ("Direct Play (audio)", "Reprodução direta (áudio)"),
+    // src/backend/metadata.rs
+    ("{} must be a whole number", "{} precisa ser um número inteiro"),
+    ("{} must be a number", "{} precisa ser um número"),
+    ("The title can't be empty", "O título não pode ficar vazio"),
+    ("Write the release date as YYYY-MM-DD", "Escreva a data de lançamento como AAAA-MM-DD"),
+    ("The server sent an unexpected answer", "O servidor enviou uma resposta inesperada"),
 ];

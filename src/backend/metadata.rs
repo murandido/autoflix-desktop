@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
+use crate::i18n::{tr, trf};
+
 use super::models::{MediaItem, MusicArtist, SeasonItem};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,7 +155,7 @@ fn parse_optional_i32(raw: &str, label: &str) -> Result<Option<i32>, String> {
         trimmed
             .parse::<i32>()
             .map(Some)
-            .map_err(|_| format!("{} must be a valid whole number", label))
+            .map_err(|_| trf("{} must be a whole number", &[&label]))
     }
 }
 
@@ -162,12 +164,14 @@ fn parse_optional_f32(raw: &str, label: &str) -> Result<Option<f32>, String> {
     if trimmed.is_empty() {
         Ok(None)
     } else {
+        // "7,5" is how most languages here write it.
         trimmed
+            .replace(',', ".")
             .parse::<f32>()
             .ok()
             .filter(|v| v.is_finite())
             .map(Some)
-            .ok_or_else(|| format!("{} must be a valid finite decimal number", label))
+            .ok_or_else(|| trf("{} must be a number", &[&label]))
     }
 }
 
@@ -266,14 +270,14 @@ impl EditableItemMetadata {
     pub fn to_patched_dto(&self) -> Result<Value, String> {
         let trimmed_name = self.name.trim();
         if trimmed_name.is_empty() {
-            return Err("Title / Name cannot be empty".to_string());
+            return Err(tr("The title can't be empty").to_string());
         }
 
-        let year = parse_optional_i32(&self.production_year, "Release year")?;
+        let year = parse_optional_i32(&self.production_year, tr("Year"))?;
         let index_num = parse_optional_i32(&self.index_number, "Index number")?;
         let parent_index_num = parse_optional_i32(&self.parent_index_number, "Parent season number")?;
-        let comm_rating = parse_optional_f32(&self.community_rating, "Community rating")?;
-        let crit_rating = parse_optional_f32(&self.critic_rating, "Critic rating")?;
+        let comm_rating = parse_optional_f32(&self.community_rating, tr("Community"))?;
+        let crit_rating = parse_optional_f32(&self.critic_rating, tr("Critic %"))?;
 
         let premiere_trimmed = self.premiere_date.trim();
         let premiere_val = if premiere_trimmed.is_empty() {
@@ -295,20 +299,23 @@ impl EditableItemMetadata {
             } else if chrono::DateTime::parse_from_rfc3339(premiere_trimmed).is_ok() {
                 Value::String(premiere_trimmed.to_string())
             } else {
-                return Err("Release date must use YYYY-MM-DD format".to_string());
+                return Err(tr("Write the release date as YYYY-MM-DD").to_string());
             }
         };
 
         let mut patched = self.raw_dto.clone();
         let Some(map) = patched.as_object_mut() else {
-            return Err("Invalid item payload from Jellyfin".to_string());
+            return Err(tr("The server sent an unexpected answer").to_string());
         };
 
         map.insert("Name".to_string(), Value::String(trimmed_name.to_string()));
         set_optional_str(map, "OriginalTitle", &self.original_title);
 
         let sort_trimmed = self.sort_name.trim();
-        if sort_trimmed.is_empty() {
+        let text = |key| self.raw_dto.get(key).and_then(Value::as_str).unwrap_or_default();
+        if text("ForcedSortName").is_empty() && sort_trimmed == text("SortName").trim() {
+            // Left as the server made it from the title, so it keeps following the title.
+        } else if sort_trimmed.is_empty() {
             map.insert("ForcedSortName".to_string(), Value::Null);
         } else {
             map.insert(
@@ -1101,6 +1108,19 @@ mod tests {
         assert_eq!(format_date_ymd(Some("2024-01-01ää")), "2024-01-01");
         assert!(parse_optional_f32("NaN", "Community Rating").is_err());
         assert!(parse_optional_f32("inf", "Community Rating").is_err());
+        assert_eq!(parse_optional_f32("7,5", "Community Rating"), Ok(Some(7.5)));
         assert_eq!(parse_optional_f32("8.5", "Community Rating"), Ok(Some(8.5)));
+    }
+
+    #[test]
+    fn an_untouched_sort_title_keeps_following_the_title() {
+        let dto = serde_json::json!({ "Id": "1", "Name": "Sintel", "SortName": "sintel" });
+        let mut meta = EditableItemMetadata::from_dto(dto);
+        meta.name = "Outro".to_string();
+        let saved = meta.to_patched_dto().unwrap();
+        assert!(saved.get("ForcedSortName").is_none_or(Value::is_null));
+
+        meta.sort_name = "zz".to_string();
+        assert_eq!(meta.to_patched_dto().unwrap()["ForcedSortName"], "zz");
     }
 }
