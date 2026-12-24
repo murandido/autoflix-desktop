@@ -129,6 +129,7 @@ fn main() {
                 let state = app.read(cx).state_entity().downgrade();
                 configure_native_window_chrome(window, true);
                 ui::media_controls::attach(window, state.clone(), cx);
+                let closing = state.clone();
                 let finish_playback = move |cx: &mut App| {
                     if let Some(state) = state.upgrade() {
                         ui::app_view::finish_playback_before_close(&state, cx);
@@ -144,6 +145,9 @@ fn main() {
                     .detach();
                 }
                 window.on_window_should_close(cx, move |_win, cx| {
+                    if closing.update(cx, |s, cx| s.may_close(cx)).is_ok_and(|may| !may) {
+                        return false;
+                    }
                     finish_playback(cx);
                     true
                 });

@@ -97,6 +97,12 @@ pub struct ImportVersion {
     pub estimate: Option<u64>,
     pub size: Option<u64>,
     pub note: Option<String>,
+    /// A computer with the app open is making it.
+    #[serde(default)]
+    pub on_pc: bool,
+    /// No computer may take it, only the server.
+    #[serde(default)]
+    pub server_only: bool,
 }
 
 /// What a link's smaller versions would take, before importing it.
@@ -104,6 +110,12 @@ pub struct ImportVersion {
 pub struct Estimate {
     /// Whether this server makes smaller versions at all.
     pub available: bool,
+    /// Whether a computer with the app open may make them instead.
+    #[serde(default)]
+    pub pc: bool,
+    /// The film's length in seconds, when it could be read.
+    #[serde(default)]
+    pub duration: Option<f64>,
     pub versions: Vec<VersionEstimate>,
 }
 
@@ -126,12 +138,23 @@ pub struct ImportJob {
     pub error: Option<String>,
     #[serde(default)]
     pub versions: Vec<ImportVersion>,
+    /// The smaller versions wait for a computer with the app open.
+    #[serde(default)]
+    pub prefer_pc: bool,
 }
 
 impl ImportJob {
     /// The original is in and so is every version asked for.
     pub fn is_settled(&self) -> bool {
         self.status.is_finished() && self.versions.iter().all(|v| v.status.is_finished())
+    }
+
+    /// Whether `v` waits for a computer to make it.
+    pub fn waits_for_pc(&self, v: &ImportVersion) -> bool {
+        self.prefer_pc
+            && !v.server_only
+            && self.status == ImportStatus::Done
+            && matches!(v.status, VersionStatus::Pending | VersionStatus::WaitingSpace)
     }
 
     /// How much has arrived, from 0 to 1, when the size is known.
@@ -161,9 +184,13 @@ impl ImportClient {
         self.base == normalize_server_url(server_url) && self.token == token
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+    pub(super) fn url(&self, path: &str) -> String {
+        format!("{}/autoflix/{path}", self.base)
+    }
+
+    pub(super) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http
-            .request(method, format!("{}/autoflix/{path}", self.base))
+            .request(method, self.url(path))
             .headers(JellyfinService::auth_headers(&self.base, Some(&self.token)))
     }
 
@@ -180,8 +207,8 @@ impl ImportClient {
             .context(tr("The import service sent an unexpected answer"))
     }
 
-    pub async fn add(&self, url: &str, media: &ImportMedia, versions: &[VersionKind]) -> Result<()> {
-        let body = serde_json::json!({ "url": url, "media": media, "versions": versions });
+    pub async fn add(&self, url: &str, media: &ImportMedia, versions: &[VersionKind], prefer_pc: bool) -> Result<()> {
+        let body = serde_json::json!({ "url": url, "media": media, "versions": versions, "prefer_pc": prefer_pc });
         accepted(self.request(Method::POST, "imports").json(&body).send().await?).await?;
         Ok(())
     }
@@ -205,7 +232,7 @@ impl ImportClient {
 }
 
 /// `resp` when it succeeded, else the reason the service gave.
-async fn accepted(resp: Response) -> Result<Response> {
+pub(super) async fn accepted(resp: Response) -> Result<Response> {
     #[derive(Deserialize)]
     struct Refusal {
         error: String,
@@ -342,10 +369,10 @@ mod tests {
         let var = |k: &str| std::env::var(k).unwrap();
         let client = ImportClient::new(&var("AUTOFLIX_URL"), &var("AUTOFLIX_TOKEN"));
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None }, &[]).await;
+            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None }, &[], false).await;
             assert!(refused.unwrap_err().to_string().contains("torrent"));
             let title = format!("Import test {}", std::process::id());
-            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None }, &[]).await.unwrap();
+            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None }, &[], false).await.unwrap();
             for _ in 0..60 {
                 let jobs = client.list().await.unwrap();
                 let job = jobs.iter().find(|j| j.media.label() == title).unwrap();

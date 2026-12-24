@@ -32,6 +32,7 @@ use crate::ui::components::{
 use crate::ui::icons::{IconName, icon};
 use crate::ui::key_nav;
 use crate::ui::modals::{
+    close_modal::CloseModal,
     dashboard_modal::ServerDashboardModal,
     edit_images_modal::EditImagesModal,
     edit_metadata_modal::EditMetadataModal,
@@ -63,6 +64,7 @@ enum MountedModal {
     EditImages(Entity<EditImagesModal>),
     EditMetadata(Entity<EditMetadataModal>),
     MediaInfo(Entity<MediaInfoModal>),
+    Close(Entity<CloseModal>),
 }
 
 /// Which page is showing: a view, and what is open in it.
@@ -456,6 +458,7 @@ impl CrustyFinApp {
                 ActiveModal::MediaInfo(item_id, origin) => {
                     MountedModal::MediaInfo(cx.new(|cx| MediaInfoModal::new(st, item_id, origin, cx)))
                 }
+                ActiveModal::CloseWhileConverting => MountedModal::Close(cx.new(|_| CloseModal::new(st))),
             }
         });
     }
@@ -629,6 +632,7 @@ impl CrustyFinApp {
                 | Some(MountedModal::Settings(_))
                 | Some(MountedModal::QuickSearch(_))
                 | Some(MountedModal::MediaInfo(_))
+                | Some(MountedModal::Close(_))
                 | None => false,
             };
             if backed_out {
@@ -658,6 +662,7 @@ impl CrustyFinApp {
             | ActiveModal::ServerDashboard
             | ActiveModal::EditImages { .. }
             | ActiveModal::EditMetadata { .. }
+            | ActiveModal::CloseWhileConverting
             | ActiveModal::MediaInfo(..) => {
                 s.active_modal = None;
                 cx.notify();
@@ -1534,6 +1539,7 @@ impl Render for CrustyFinApp {
                     MountedModal::EditImages(m) => m.clone().into_any_element(),
                     MountedModal::EditMetadata(m) => m.clone().into_any_element(),
                     MountedModal::MediaInfo(m) => m.clone().into_any_element(),
+                    MountedModal::Close(m) => m.clone().into_any_element(),
                 })
                 // The search shows what is chosen itself.
                 .when(!matches!(mounted, MountedModal::QuickSearch(_)), |root| {
@@ -1652,6 +1658,9 @@ pub fn finish_playback_before_close(state: &Entity<CrustyFinState>, cx: &mut gpu
 
 /// What the app-drawn close button does: the same as the desktop's close button.
 pub fn close_main_window(state: &Entity<CrustyFinState>, window: &mut Window, cx: &mut gpui::App) {
+    if !state.update(cx, |s, cx| s.may_close(cx)) {
+        return;
+    }
     finish_playback_before_close(state, cx);
     window.remove_window();
 }

@@ -34,6 +34,7 @@ use crate::ui::widgets::text_input::TextInputMenuRequest;
 
 mod federation;
 mod imports;
+pub mod pc_convert;
 pub use federation::{FederatedEndpointState, PoolView};
 mod home_rows;
 
@@ -243,6 +244,8 @@ pub enum ActiveModal {
     },
     /// Item id and the server it is on.
     MediaInfo(String, Option<String>),
+    /// Closing now would throw away a conversion this computer is making.
+    CloseWhileConverting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,6 +393,7 @@ pub struct CrustyFinState {
     pub content_generation: u64,
     /// The `content_generation` whose imports are being followed.
     following_imports: Option<u64>,
+    pc_convert: pc_convert::PcConvert,
     pub is_loading_content: bool,
     /// The film on Home's label once a cover in "Continue Watching" was chosen.
     pub home_label: Option<MediaItem>,
@@ -576,6 +580,7 @@ impl CrustyFinState {
             nav_forward_stack: Vec::new(),
             content_generation: 0,
             following_imports: None,
+            pc_convert: Default::default(),
             is_loading_content: false,
             home_label: None,
             home_label_changed_at: None,
@@ -671,7 +676,11 @@ impl CrustyFinState {
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                if this.update(cx, |state, cx| state.tick_connectivity_monitor(cx)).is_err() {
+                let ticked = this.update(cx, |state, cx| {
+                    state.tick_connectivity_monitor(cx);
+                    state.tick_pc_convert(cx);
+                });
+                if ticked.is_err() {
                     break;
                 }
             }

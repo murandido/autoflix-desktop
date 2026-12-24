@@ -13,7 +13,9 @@ use crate::backend::imports::{
 };
 use crate::backend::jellyfin::user_facing_error;
 use crate::i18n::{tr, trf};
+use crate::backend::pc_convert::Phase;
 use crate::ui::app_state::CrustyFinState;
+use crate::ui::app_state::pc_convert::Hold;
 use crate::ui::components::label::printed_title;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::key_nav::KeyNav;
@@ -36,6 +38,8 @@ pub struct ImportPage {
     guessed_title: String,
     /// The smaller versions to keep along with the original.
     versions: Vec<VersionKind>,
+    /// Make them on this computer, when its card can.
+    on_pc: bool,
     /// What the link in the form measured, and that link.
     estimate: Option<(String, Estimate)>,
     measuring: Option<String>,
@@ -90,6 +94,7 @@ impl ImportPage {
             episode,
             guessed_title: String::new(),
             versions: Vec::new(),
+            on_pc: true,
             estimate: None,
             measuring: None,
             jobs: Vec::new(),
@@ -183,7 +188,7 @@ impl ImportPage {
                 let found = match res {
                     Ok(Some(e)) => e,
                     Ok(None) => Estimate::default(),
-                    Err(_) => Estimate { available: true, versions: Vec::new() },
+                    Err(_) => Estimate { available: true, pc: true, ..Default::default() },
                 };
                 this.estimate = Some((link, found));
                 cx.notify();
@@ -237,12 +242,16 @@ impl ImportPage {
         self.form_error = None;
         self.sending = true;
         let versions = self.versions.clone();
+        let on_pc = self.on_pc && !versions.is_empty() && self.app_state.update(cx, |s, cx| s.conversion_card(cx)).is_some();
         cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move { client.add(&link, &media, &versions).await }).await;
+            let res = crate::tokio_rt::run_tokio(async move { client.add(&link, &media, &versions, on_pc).await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
                 match res {
-                    Ok(()) => this.after_adding(cx),
+                    Ok(()) => {
+                        this.app_state.update(cx, |s, _| s.look_for_conversions());
+                        this.after_adding(cx)
+                    }
                     Err(e) => this.form_error = Some(user_facing_error(&e)),
                 }
                 cx.notify();
@@ -402,11 +411,32 @@ impl ImportPage {
             )
     }
 
+    /// The card that would convert and how long it would take; `None` when this isn't an option.
+    fn on_pc_detail(&self, estimate: Option<Estimate>, cx: &mut Context<Self>) -> Option<String> {
+        if self.versions.is_empty() || estimate.as_ref().is_some_and(|e| !e.pc) {
+            return None;
+        }
+        let card = self.app_state.update(cx, |s, cx| s.conversion_card(cx))?;
+        let estimate = estimate.unwrap_or_default();
+        let made = self.versions.iter().filter(|k| !estimate.versions.iter().any(|v| v.kind == **k && v.skipped.is_some())).count();
+        if made == 0 {
+            return None;
+        }
+        Some(match estimate.duration {
+            Some(length) => {
+                let minutes = (length * made as f64 / card.speed / 60.0).ceil().max(1.0);
+                trf("{}: about {} min with the app open", &[&card.name, &minutes])
+            }
+            None => trf("{}, much faster than the server", &[&card.name]),
+        })
+    }
+
     /// The smaller versions to make, each a switch that says how much room it takes.
     fn render_versions(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
         let link = self.link.read(cx).text().trim().to_string();
         let estimate = self.estimate.as_ref().filter(|(l, _)| *l == link).map(|(_, e)| e);
         let measuring = self.measuring.is_some();
+        let on_pc = self.on_pc_detail(estimate.cloned(), cx);
         let choices = VersionKind::ALL.map(|kind| {
             let on = self.versions.contains(&kind);
             let id = match kind {
@@ -429,69 +459,15 @@ impl ImportPage {
                 (_, Some(_), None) => tr("The size shows up after the download").to_string(),
                 _ => tr("The size shows up with the link").to_string(),
             };
-            let t = transitions::is_hover_animated(id);
-            let filled = lerp_hsla(colors::ink_alpha(if on { 0.16 } else { 0.07 }), colors::accent(), t);
-            let ink = |quiet: gpui::Hsla| lerp_hsla(quiet, colors::on_accent(), t);
-            div()
-                .id(id)
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .cursor(CursorStyle::PointingHand)
-                .px(px(metrics.d(22.)))
-                .py(px(metrics.d(18.)))
-                .rounded(radii::pill())
-                .bg(filled)
-                .flex()
-                .items_center()
-                .gap(px(metrics.d(18.)))
-                .on_point(move |on, window, cx| {
-                    transitions::set_target(id, if *on { 1.0 } else { 0.0 }, 140, window, cx);
-                })
-                .on_press(cx.listener(move |this, _, _, cx| {
-                    if on {
-                        this.versions.retain(|k| *k != kind);
-                    } else {
-                        this.versions.push(kind);
-                    }
-                    this.measure(cx);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .size(px(metrics.d(38.)))
-                        .rounded(px(metrics.d(4.)))
-                        .bg(if on { ink(colors::accent()) } else { ink(colors::ink_alpha(0.16)) })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(on, |d| {
-                            d.child(icon(
-                                IconName::Check,
-                                metrics.d(28.),
-                                lerp_hsla(colors::on_accent(), colors::accent(), t),
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .line_height(relative(1.3))
-                        .child(
-                            div()
-                                .text_size(px(metrics.d(28.)))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(ink(colors::text_primary()))
-                                .child(kind.label()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(metrics.d(22.)))
-                                .text_color(ink(colors::text_secondary()))
-                                .child(detail),
-                        ),
-                )
+            switch(id, on, kind.label(), detail, metrics, cx.listener(move |this, _, _, cx| {
+                if on {
+                    this.versions.retain(|k| *k != kind);
+                } else {
+                    this.versions.push(kind);
+                }
+                this.measure(cx);
+                cx.notify();
+            }))
         });
         div()
             .mt(px(metrics.d(8.)))
@@ -504,18 +480,57 @@ impl ImportPage {
                     .child(tr("Also keep a smaller version")),
             )
             .child(div().flex().gap(px(metrics.d(16.))).children(choices))
+            .when_some(on_pc, |d, detail| {
+                d.child(div().mt(px(metrics.d(16.))).flex().child(switch(
+                    "import-on-pc",
+                    self.on_pc,
+                    tr("Convert on this computer"),
+                    detail,
+                    metrics,
+                    cx.listener(|this, _, _, cx| {
+                        this.on_pc = !this.on_pc;
+                        cx.notify();
+                    }),
+                )))
+            })
     }
 
     /// One line per smaller version of an import, under its bar.
-    fn render_version_line(&self, v: &ImportVersion, metrics: &DisplayMetrics) -> impl IntoElement {
+    fn render_version_line(
+        &self,
+        job: &ImportJob,
+        v: &ImportVersion,
+        metrics: &DisplayMetrics,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let app = self.app_state.read(cx);
+        let here = app.converting_here(&job.id, v.kind).filter(|_| v.status == VersionStatus::Converting);
+        // What this computer knows of its own work is newer than what the server heard.
+        let progress = here.as_ref().map_or(v.progress, |(now, _)| now.progress);
+        let percent = (progress * 100.0).floor();
+        let held = |hold: Option<Hold>| match hold {
+            Some(Hold::Watching) => Some(tr("paused while you watch")),
+            Some(Hold::Battery) => Some(tr("paused until the computer is plugged in")),
+            None => None,
+        };
         let size = |n: u64| format_bytes(Some(n.min(i64::MAX as u64) as i64));
         let state = match v.status {
+            VersionStatus::Pending if job.waits_for_pc(v) => match held(app.conversion_hold()) {
+                Some(why) => why.to_string(),
+                None => tr("waiting for a computer").to_string(),
+            },
             VersionStatus::Pending => match v.estimate {
                 Some(n) => trf("waiting, up to {}", &[&size(n)]),
                 None => tr("waiting").to_string(),
             },
             VersionStatus::WaitingSpace => tr("waiting for disk space").to_string(),
-            VersionStatus::Converting => trf("converting, {}%", &[&(v.progress * 100.0).floor()]),
+            VersionStatus::Converting => match &here {
+                Some((_, Some(hold))) => held(Some(*hold)).unwrap_or_default().to_string(),
+                Some((now, None)) if now.phase == Phase::Sending => trf("sending to the server, {}%", &[&percent]),
+                Some(_) => trf("converting on this computer, {}%", &[&percent]),
+                None if v.on_pc => trf("converting on another computer, {}%", &[&percent]),
+                None => trf("converting, {}%", &[&percent]),
+            },
             VersionStatus::Done => v.size.map_or_else(|| tr("ready").to_string(), |n| trf("ready, {}", &[&size(n)])),
             VersionStatus::Skipped => tr("not made").to_string(),
             VersionStatus::Failed => tr("failed").to_string(),
@@ -527,7 +542,7 @@ impl ImportPage {
             None => state,
         };
         let failed = v.status == VersionStatus::Failed;
-        let filled = if v.status == VersionStatus::Converting { v.progress.clamp(0.0, 1.0) } else { 0.0 };
+        let filled = if v.status == VersionStatus::Converting { progress.clamp(0.0, 1.0) } else { 0.0 };
         div()
             .mt(px(metrics.d(8.)))
             .px(px(metrics.d(26.)))
@@ -676,7 +691,7 @@ impl ImportPage {
             .w(px(w))
             .mb(px(metrics.d(if job.versions.is_empty() { 16. } else { 28. })))
             .child(bar)
-            .children(job.versions.iter().map(|v| self.render_version_line(v, metrics)))
+            .children(job.versions.iter().map(|v| self.render_version_line(job, v, metrics, cx)))
     }
 
     fn render_jobs(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
@@ -745,6 +760,72 @@ impl Render for ImportPage {
                     .child(self.render_jobs(&metrics, cx)),
             )
     }
+}
+
+/// A choice that stays on or off, with what it means under its name.
+fn switch(
+    id: &'static str,
+    on: bool,
+    title: &'static str,
+    detail: String,
+    metrics: &DisplayMetrics,
+    on_press: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let t = transitions::is_hover_animated(id);
+    let filled = lerp_hsla(colors::ink_alpha(if on { 0.16 } else { 0.07 }), colors::accent(), t);
+    let ink = |quiet: gpui::Hsla| lerp_hsla(quiet, colors::on_accent(), t);
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .cursor(CursorStyle::PointingHand)
+        .px(px(metrics.d(22.)))
+        .py(px(metrics.d(18.)))
+        .rounded(radii::pill())
+        .bg(filled)
+        .flex()
+        .items_center()
+        .gap(px(metrics.d(18.)))
+        .on_point(move |on, window, cx| {
+            transitions::set_target(id, if *on { 1.0 } else { 0.0 }, 140, window, cx);
+        })
+        .on_press(on_press)
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(metrics.d(38.)))
+                .rounded(px(metrics.d(4.)))
+                .bg(if on { ink(colors::accent()) } else { ink(colors::ink_alpha(0.16)) })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on, |d| {
+                    d.child(icon(
+                        IconName::Check,
+                        metrics.d(28.),
+                        lerp_hsla(colors::on_accent(), colors::accent(), t),
+                    ))
+                }),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .line_height(relative(1.3))
+                .child(
+                    div()
+                        .text_size(px(metrics.d(28.)))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(ink(colors::text_primary()))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(metrics.d(22.)))
+                        .text_color(ink(colors::text_secondary()))
+                        .child(detail),
+                ),
+        )
 }
 
 fn field(
