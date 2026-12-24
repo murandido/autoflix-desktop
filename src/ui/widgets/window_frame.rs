@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui::{
     AnyElement, App, CursorStyle, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, ResizeEdge, StatefulInteractiveElement, Styled, Tiling, Window,
+    ParentElement, Pixels, Point, ResizeEdge, Styled, Tiling, Window,
     WindowDecorations, div, prelude::FluentBuilder, px,
 };
 
+use crate::ui::key_nav::KeyNav;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::colors;
 
@@ -283,7 +284,7 @@ fn control_button(
         )
         // The press must not start a window move or reach the page underneath.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
+        .on_press(move |_, window, cx| {
             cx.stop_propagation();
             action(window, cx);
         })

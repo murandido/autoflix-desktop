@@ -1,10 +1,10 @@
 use std::sync::Arc;
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use gpui::{
-    CursorStyle, Entity, Hsla, IntoElement, MouseButton, SharedString, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    CursorStyle, Entity, Hsla, IntoElement, SharedString, div, prelude::*, px,
 };
 
 use crate::backend::federation;
@@ -13,13 +13,21 @@ use crate::backend::models::{MediaItem, MusicArtist};
 use crate::ui::app_state::{ContextMenuState, CrustyFinState, MusicSubView};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{
-    AmbientPagePalette, DisplayMetrics, colors, format_duration_colon, hover_glow,
+    AmbientPagePalette, DisplayMetrics, colors, format_duration_colon, 
     hover_pill_layer, lerp_hsla, radii, with_alpha,
 };
 use crate::ui::transitions;
+use crate::ui::widgets::button::chip;
 use crate::ui::widgets::breadcrumbs::{Crumb, TrailSurface, breadcrumbs};
 use crate::ui::widgets::cover_image::{circle_avatar_img, cover_img};
 use crate::ui::widgets::text_input::TextInput;
+
+/// This page was drawn small; its text and controls are this much larger.
+const LARGER: f32 = 1.35;
+
+fn big(base_px: f32) -> f32 {
+    crate::ui::theme::ft(base_px * LARGER)
+}
 
 pub fn render_music_catalog(
     state: &CrustyFinState,
@@ -28,6 +36,7 @@ pub fn render_music_catalog(
     metrics: &DisplayMetrics,
     ambient: &AmbientPagePalette,
 ) -> impl IntoElement {
+    let metrics = &metrics.larger(LARGER);
     if let Some(drill_title) = state.music_drill_title.clone() {
         return render_music_drilldown_view(state, &drill_title, metrics, ambient, entity)
             .into_any_element();
@@ -36,7 +45,7 @@ pub fn render_music_catalog(
     let pad_x = metrics.page_pad_x;
     let top_pad = metrics.nav_height + 16.0;
     let title_px = metrics.section_title_px + metrics.t(8.0);
-    let cols_square = metrics.poster_cols;
+    let cols_square = (metrics.poster_cols * 3 / 4).max(3);
     let gap = metrics.s(18.0);
     let usable_w = (metrics.vw - pad_x * 2.0).max(720.0);
     let sq_h = ((usable_w - (cols_square as f32 - 1.0) * gap) / cols_square as f32)
@@ -85,8 +94,8 @@ pub fn render_music_catalog(
                         .gap(px(10.))
                         .child(
                             div()
-                                .w(px(240.))
-                                .min_h(px(36.))
+                                .w(px(360.))
+                                .min_h(px(52.))
                                 .px(px(12.))
                                 .rounded(radii::pill())
                                 .bg(colors::surface())
@@ -95,7 +104,7 @@ pub fn render_music_catalog(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(icon(IconName::Search, 14., colors::text_muted()))
+                                .child(icon(IconName::Search, 20., colors::text_muted()))
                                 .child(div().flex_1().h_full().flex().items_center().child(search_input.clone())),
                         )
                         .child({
@@ -104,11 +113,11 @@ pub fn render_music_catalog(
                                 .id("music-refresh-btn")
                                 .relative()
                                 .cursor(CursorStyle::PointingHand)
-                                .size(px(36.))
+                                .size(px(52.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_hover(move |hovered, window, cx| {
+                                .on_point(move |hovered, window, cx| {
                                     transitions::set_target(
                                         "music-refresh-btn",
                                         if *hovered { 1.0 } else { 0.0 },
@@ -117,27 +126,18 @@ pub fn render_music_catalog(
                                         cx,
                                     );
                                 })
-                                .on_click(move |_, _, cx| {
+                                .on_press(move |_, _, cx| {
                                     st_refresh.update(cx, |s, cx| s.load_music_catalog(cx));
                                 })
-                                .child(hover_pill_layer(
-                                    ref_t,
-                                    1.5,
-                                    radii::pill(),
-                                    lerp_hsla(colors::surface(), colors::pill_hover(), ref_t),
-                                    lerp_hsla(colors::border_subtle(), colors::border_strong(), ref_t),
-                                    colors::hover_glow(),
-                                    0.24,
-                                ))
+                                .child(hover_pill_layer(ref_t, 1.5, radii::pill(), lerp_hsla(colors::surface(), colors::pill_hover(), ref_t)))
                                 .child(icon(
                                     IconName::RefreshCw,
-                                    14.,
+                                    20.,
                                     lerp_hsla(colors::text_secondary(), colors::text_primary(), ref_t),
                                 ))
                         }),
                 ),
         )
-        // Horizontal 8-tab strip with #5c5bf5 active pill
         .child(
             div()
                 .flex()
@@ -147,63 +147,13 @@ pub fn render_music_catalog(
                 .children(MusicSubView::all().into_iter().map(|sv| {
                     let active = state.music_sub_view == sv && state.music_drill_title.is_none();
                     let st_tab = entity.clone();
-                    let tab_id = format!("mtab-{}", sv.label());
-                    let tab_id_h = tab_id.clone();
-                    let tab_t = transitions::is_hover_animated(&tab_id);
-                    div()
-                        .id(SharedString::from(tab_id))
-                        .relative()
-                        .cursor(CursorStyle::PointingHand)
-                        .px(px(14.))
-                        .py(px(7.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(crate::ui::theme::ft(12.)))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(if active {
-                            colors::on_accent()
-                        } else {
-                            lerp_hsla(colors::text_secondary(), colors::text_primary(), tab_t)
-                        })
-                        .on_hover(move |hovered, window, cx| {
-                            transitions::set_target(
-                                &tab_id_h,
-                                if *hovered { 1.0 } else { 0.0 },
-                                170,
-                                window,
-                                cx,
-                            );
-                        })
-                        .on_click(move |_, _, cx| {
-                            st_tab.update(cx, |s, cx| {
-                                s.music_sub_view = sv;
-                                s.clear_music_drill();
-                                cx.notify();
-                            });
-                        })
-                        .child(hover_pill_layer(
-                            tab_t,
-                            1.5,
-                            radii::pill(),
-                            if active {
-                                colors::accent()
-                            } else {
-                                lerp_hsla(colors::surface(), colors::pill_hover(), tab_t)
-                            },
-                            if active {
-                                colors::accent()
-                            } else {
-                                lerp_hsla(colors::border_subtle(), colors::border_medium(), tab_t)
-                            },
-                            if active {
-                                colors::accent()
-                            } else {
-                                colors::hover_glow()
-                            },
-                            if active { 0.34 } else { 0.22 },
-                        ))
-                        .child(sv.label())
+                    chip(format!("mtab-{}", sv.label()), active, None, sv.label(), metrics, move |cx| {
+                        st_tab.update(cx, |s, cx| {
+                            s.music_sub_view = sv;
+                            s.clear_music_drill();
+                            cx.notify();
+                        });
+                    })
                 })),
         )
         // Active content or Drilldown
@@ -396,7 +346,7 @@ fn render_album_grid(
                         .relative()
                         .w_full()
                         .h(px(sq_h))
-                        .on_hover(move |hovered, window, cx| {
+                        .on_point(move |hovered, window, cx| {
                             transitions::set_target(
                                 &card_key_h,
                                 if *hovered { 1.0 } else { 0.0 },
@@ -405,12 +355,10 @@ fn render_album_grid(
                                 cx,
                             );
                         })
-                        .on_click(move |_, _, cx| {
+                        .on_press(move |_, _, cx| {
                             drill_into_container(st_click.clone(), item_click.clone(), cx);
                         })
-                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-                            cx.stop_propagation();
-                            let pos = ev.position;
+                        .on_menu(move |pos, _, cx| {
                             st_ctx.update(cx, |s, cx| {
                                 s.context_menu = Some(ContextMenuState {
                                     item: item_ctx.clone(),
@@ -428,7 +376,6 @@ fn render_album_grid(
                                 .right(px(-grow))
                                 .rounded(radii::modal())
                                 .bg(colors::card_placeholder())
-                                .shadow(hover_glow(colors::hover_glow(), card_hover_t, 0.34))
                                 .child(
                                     div()
                                         .relative()
@@ -451,7 +398,7 @@ fn render_album_grid(
                                                 .absolute()
                                                 .inset_0()
                                                 .rounded(radii::modal())
-                                                .border_1()
+                                                .map(|d| if card_hover_t > 0.02 { d.border_4() } else { d.border_1() })
                                                 .border_color(border_col),
                                         )
                                         .when(card_hover_t > 0.02, |ov| {
@@ -463,12 +410,12 @@ fn render_album_grid(
                                                     .absolute()
                                                     .bottom(px(10.))
                                                     .right(px(10.))
-                                                    .size(px(38.))
+                                                    .size(px(56.))
                                                     .opacity(card_hover_t)
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .on_hover(move |hovered, window, cx| {
+                                                    .on_point(move |hovered, window, cx| {
                                                         transitions::set_target(
                                                             &play_key_h,
                                                             if *hovered { 1.0 } else { 0.0 },
@@ -477,6 +424,7 @@ fn render_album_grid(
                                                             cx,
                                                         );
                                                     })
+                                                    // The mouse's only: Enter opens the album.
                                                     .on_click(move |_, _, cx| {
                                                         cx.stop_propagation();
                                                         play_container_first_track(
@@ -485,16 +433,8 @@ fn render_album_grid(
                                                             cx,
                                                         );
                                                     })
-                                                    .child(hover_pill_layer(
-                                                        (card_hover_t * 0.25 + play_hover_t * 0.75)
-                                                            .clamp(0.0, 1.0),
-                                                        2.5,
-                                                        radii::pill(),
-                                                        colors::accent(),
-                                                        colors::accent(),
-                                                        colors::accent(),
-                                                        0.42,
-                                                    ))
+                                                    .child(hover_pill_layer((card_hover_t * 0.25 + play_hover_t * 0.75)
+                                                            .clamp(0.0, 1.0), 2.5, radii::pill(), colors::accent()))
                                                     .child(icon(
                                                         IconName::PlayFilled,
                                                         14.,
@@ -517,7 +457,7 @@ fn render_album_grid(
                         .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(crate::ui::theme::ft(13.)))
+                                .text_size(px(big(13.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_primary())
                                 .truncate()
@@ -525,7 +465,7 @@ fn render_album_grid(
                         )
                         .child(
                             div()
-                                .text_size(px(crate::ui::theme::ft(11.)))
+                                .text_size(px(big(11.)))
                                 .text_color(colors::text_muted())
                                 .truncate()
                                 .child(ellipsis(subtitle)),
@@ -574,7 +514,7 @@ fn render_artist_grid(
                 .flex_col()
                 .items_center()
                 .gap(px(10.))
-                .on_hover(move |hovered, window, cx| {
+                .on_point(move |hovered, window, cx| {
                     transitions::set_target(
                         &art_key_h,
                         if *hovered { 1.0 } else { 0.0 },
@@ -583,12 +523,10 @@ fn render_artist_grid(
                         cx,
                     );
                 })
-                .on_click(move |_, _, cx| {
+                .on_press(move |_, _, cx| {
                     drill_into_artist(st_click.clone(), art_model.clone(), cx);
                 })
-                .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-                    cx.stop_propagation();
-                    let pos = ev.position;
+                .on_menu(move |pos, _, cx| {
                     st_ctx.update(cx, |s, cx| {
                         s.context_menu = Some(ContextMenuState {
                             item: art_ctx.clone(),
@@ -597,18 +535,10 @@ fn render_artist_grid(
                         cx.notify();
                     });
                 })
-                .child(hover_pill_layer(
-                    art_t,
-                    3.0,
-                    radii::modal(),
-                    lerp_hsla(colors::surface(), colors::pill_surface(), art_t),
-                    lerp_hsla(colors::border_subtle(), colors::border_strong(), art_t),
-                    colors::hover_glow(),
-                    0.26,
-                ))
+                .child(hover_pill_layer(art_t, 3.0, radii::modal(), lerp_hsla(colors::surface(), colors::pill_surface(), art_t)))
                 .child(
                     div()
-                        .size(px(116.))
+                        .size(px(170.))
                         .rounded(radii::pill())
                         .bg(colors::card_placeholder())
                         .border_1()
@@ -628,7 +558,7 @@ fn render_artist_grid(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(crate::ui::theme::ft(28.)))
+                                    .text_size(px(big(28.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
                                     .child(init.clone())
@@ -640,7 +570,7 @@ fn render_artist_grid(
                     div()
                         .w_full()
                         .text_center()
-                        .text_size(px(crate::ui::theme::ft(13.)))
+                        .text_size(px(big(13.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
                         .truncate()
@@ -681,7 +611,7 @@ fn render_genres_grid(
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .on_hover(move |hovered, window, cx| {
+                .on_point(move |hovered, window, cx| {
                     transitions::set_target(
                         &gen_key_h,
                         if *hovered { 1.0 } else { 0.0 },
@@ -690,22 +620,14 @@ fn render_genres_grid(
                         cx,
                     );
                 })
-                .on_click(move |_, _, cx| {
+                .on_press(move |_, _, cx| {
                     drill_into_genre(st_click.clone(), name.clone(), cx);
                 })
-                .child(hover_pill_layer(
-                    gen_t,
-                    3.0,
-                    radii::modal(),
-                    lerp_hsla(colors::surface(), colors::pill_surface(), gen_t),
-                    lerp_hsla(colors::border_subtle(), colors::accent(), gen_t),
-                    colors::accent(),
-                    0.28,
-                ))
+                .child(hover_pill_layer(gen_t, 3.0, radii::modal(), lerp_hsla(colors::surface(), colors::pill_surface(), gen_t)))
                 .child(icon(IconName::Disc3, 20., colors::accent()))
                 .child(
                     div()
-                        .text_size(px(crate::ui::theme::ft(15.)))
+                        .text_size(px(big(15.)))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
                         .truncate()
@@ -713,7 +635,7 @@ fn render_genres_grid(
                 )
                 .child(
                     div()
-                        .text_size(px(crate::ui::theme::ft(11.)))
+                        .text_size(px(big(11.)))
                         .text_color(colors::text_muted())
                         .child(sub),
                 )
@@ -754,18 +676,18 @@ fn render_songs_table(
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .text_size(px(crate::ui::theme::ft(11.)))
+                .text_size(px(big(11.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::text_muted())
-                .child(div().w(px(34.)).child("#"))
-                .child(div().flex_1().child(tr("TITLE")))
+                .child(div().w(px(52.)).child("#"))
+                .child(div().flex_1().child(tr("Title")))
                 .when(show_album_col, |hdr| {
-                    hdr.child(div().w(px(220.)).child(tr("ALBUM")))
+                    hdr.child(div().w(px(340.)).child(tr("Album")))
                 })
                 .when(show_artist_col, |hdr| {
-                    hdr.child(div().w(px(180.)).child(tr("ARTIST")))
+                    hdr.child(div().w(px(280.)).child(tr("Artist")))
                 })
-                .child(div().w(px(64.)).text_right().child(tr("TIME"))),
+                .child(div().w(px(96.)).text_right().child(tr("Time"))),
         )
         .children(songs.iter().enumerate().map(|(i, track)| {
             let st_play = entity.clone();
@@ -789,6 +711,7 @@ fn render_songs_table(
             let row_key = format!("song-row-{}-{}", i, track.id);
             let row_key_h = row_key.clone();
             let row_t = transitions::is_hover_animated(&row_key);
+            let on_row = |c: Hsla| lerp_hsla(c, colors::on_accent(), row_t);
             let base_row_bg = if is_playing_row {
                 with_alpha(colors::accent(), 0.12)
             } else {
@@ -801,8 +724,8 @@ fn render_songs_table(
                 .py(px(10.))
                 .border_b_1()
                 .border_color(colors::border_faint())
-                .bg(lerp_hsla(base_row_bg, colors::pill_surface(), row_t))
-                .on_hover(move |hovered, window, cx| {
+                .bg(lerp_hsla(base_row_bg, colors::accent(), row_t))
+                .on_point(move |hovered, window, cx| {
                     transitions::set_target(
                         &row_key_h,
                         if *hovered { 1.0 } else { 0.0 },
@@ -814,15 +737,13 @@ fn render_songs_table(
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .on_click(move |_, _, cx| {
+                .on_press(move |_, _, cx| {
                     let q_vec = (*queue_click).clone();
                     st_play.update(cx, |s, cx| {
                         s.play_music_queue(q_vec, i, false, cx);
                     });
                 })
-                .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-                    cx.stop_propagation();
-                    let pos = ev.position;
+                .on_menu(move |pos, _, cx| {
                     st_ctx.update(cx, |s, cx| {
                         s.context_menu = Some(ContextMenuState {
                             item: tr_ctx.clone(),
@@ -833,14 +754,14 @@ fn render_songs_table(
                 })
                 .child(
                     div()
-                        .w(px(34.))
+                        .w(px(52.))
                         .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(crate::ui::theme::ft(12.)))
-                        .text_color(if is_playing_row {
+                        .text_size(px(big(12.)))
+                        .text_color(on_row(if is_playing_row {
                             colors::accent()
                         } else {
                             colors::text_muted()
-                        })
+                        }))
                         .child(format!("{}", i + 1)),
                 )
                 .child(
@@ -850,20 +771,20 @@ fn render_songs_table(
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(icon(IconName::PlayFilled, 11., colors::accent()))
+                        .child(icon(IconName::PlayFilled, 16., on_row(colors::accent())))
                         .child(
                             div()
-                                .text_size(px(crate::ui::theme::ft(13.)))
+                                .text_size(px(big(13.)))
                                 .font_weight(if is_playing_row {
                                     gpui::FontWeight::BOLD
                                 } else {
                                     gpui::FontWeight::MEDIUM
                                 })
-                                .text_color(if is_playing_row {
+                                .text_color(on_row(if is_playing_row {
                                     colors::accent()
                                 } else {
                                     colors::text_primary()
-                                })
+                                }))
                                 .truncate()
                                 .child(ellipsis(track.title.clone())),
                         ),
@@ -871,9 +792,9 @@ fn render_songs_table(
                 .when(show_album_col, |row| {
                     row.child(
                         div()
-                            .w(px(220.))
-                            .text_size(px(crate::ui::theme::ft(12.)))
-                            .text_color(colors::text_secondary())
+                            .w(px(340.))
+                            .text_size(px(big(12.)))
+                            .text_color(on_row(colors::text_secondary()))
                             .truncate()
                             .child(ellipsis(album_txt)),
                     )
@@ -881,20 +802,20 @@ fn render_songs_table(
                 .when(show_artist_col, |row| {
                     row.child(
                         div()
-                            .w(px(180.))
-                            .text_size(px(crate::ui::theme::ft(12.)))
-                            .text_color(colors::text_muted())
+                            .w(px(280.))
+                            .text_size(px(big(12.)))
+                            .text_color(on_row(colors::text_muted()))
                             .truncate()
                             .child(ellipsis(artist_txt)),
                     )
                 })
                 .child(
                     div()
-                        .w(px(64.))
+                        .w(px(96.))
                         .text_right()
                         .font_family(crate::ui::theme::FONT_MONO)
-                        .text_size(px(crate::ui::theme::ft(12.)))
-                        .text_color(colors::text_muted())
+                        .text_size(px(big(12.)))
+                        .text_color(on_row(colors::text_muted()))
                         .child(time_txt),
                 )
         }))
@@ -912,7 +833,7 @@ fn empty_music_box(msg: &str) -> impl IntoElement {
         .child(icon(IconName::ListMusic, 32., colors::text_subtle()))
         .child(
             div()
-                .text_size(px(crate::ui::theme::ft(14.)))
+                .text_size(px(big(14.)))
                 .text_color(colors::text_muted())
                 .child(msg.to_string()),
         )
@@ -1042,16 +963,6 @@ fn render_music_drilldown_view(
     let shuffle_t = transitions::is_hover_animated("music-drill-shuffle");
     let play_h = metrics.s(44.0);
     let play_px = metrics.s(26.0);
-    let is_light = crate::ui::theme::is_light_mode();
-    let hero_top_wash = if ambient.is_tinted {
-        lerp_hsla(
-            ambient.hero_base,
-            ambient.card_placeholder,
-            if is_light { 0.48 } else { 0.66 },
-        )
-    } else {
-        ambient.hero_base
-    };
     let table_card_bg = if ambient.is_tinted {
         ambient.card_bg
     } else {
@@ -1070,7 +981,6 @@ fn render_music_drilldown_view(
     div()
         .w_full()
         .flex_shrink_0()
-        .bg(ambient.page_deep)
         .flex()
         .flex_col()
         // Pure album-art-derived color gradient stage (no background photo; toggled by Settings)
@@ -1081,35 +991,9 @@ fn render_music_drilldown_view(
                 .w_full()
                 .min_h(px(hero_h))
                 .overflow_hidden()
-                .bg(ambient.page_deep)
                 .flex()
                 .flex_col()
                 .justify_end()
-                .when(ambient.is_tinted, |hero| {
-                    hero.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .bg(linear_gradient(
-                                180.0,
-                                linear_color_stop(hero_top_wash, 0.0),
-                                linear_color_stop(ambient.page_deep, 1.0),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px((hero_h * 0.45).max(160.0)))
-                            .bg(linear_gradient(
-                                0.0,
-                                linear_color_stop(ambient.page_deep, 0.0),
-                                linear_color_stop(with_alpha(ambient.page_deep, 0.0), 1.0),
-                            )),
-                    )
-                })
                 // Foreground Hero Artwork + Metadata Stack
                 .child(
                     div()
@@ -1134,7 +1018,6 @@ fn render_music_drilldown_view(
                                 .bg(colors::card_placeholder())
                                 .border_1()
                                 .border_color(colors::border_medium())
-                                .shadow(hover_glow(gpui::hsla(0.0, 0.0, 0.0, 1.0), 1.0, 0.48))
                                 .overflow_hidden()
                                 .flex()
                                 .items_center()
@@ -1233,7 +1116,7 @@ fn render_music_drilldown_view(
                                                 .bg(pill_bg)
                                                 .border_1()
                                                 .border_color(colors::border_subtle())
-                                                .text_size(px(crate::ui::theme::ft(11.5)))
+                                                .text_size(px(big(11.5)))
                                                 .text_color(colors::text_secondary())
                                                 .child(g)
                                         })),
@@ -1258,7 +1141,7 @@ fn render_music_drilldown_view(
                                                     .text_size(px(metrics.t(13.5)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::on_accent())
-                                                    .on_hover(move |hovered, window, cx| {
+                                                    .on_point(move |hovered, window, cx| {
                                                         transitions::set_target(
                                                             "music-drill-play-all",
                                                             if *hovered { 1.0 } else { 0.0 },
@@ -1267,21 +1150,13 @@ fn render_music_drilldown_view(
                                                             cx,
                                                         );
                                                     })
-                                                    .on_click(move |_, _, cx| {
+                                                    .on_press(move |_, _, cx| {
                                                         let q_vec = play_queue.clone();
                                                         st_play_all.update(cx, |s, cx| {
                                                             s.play_music_queue(q_vec, 0, false, cx);
                                                         });
                                                     })
-                                                    .child(hover_pill_layer(
-                                                        play_all_t,
-                                                        2.5,
-                                                        radii::pill(),
-                                                        colors::accent(),
-                                                        colors::accent(),
-                                                        colors::accent(),
-                                                        0.42,
-                                                    ))
+                                                    .child(hover_pill_layer(play_all_t, 2.5, radii::pill(), colors::accent()))
                                                     .child(icon(
                                                         IconName::PlayFilled,
                                                         metrics.s(14.),
@@ -1309,7 +1184,7 @@ fn render_music_drilldown_view(
                                                         .text_size(px(metrics.t(13.0)))
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(colors::text_primary())
-                                                        .on_hover(move |hovered, window, cx| {
+                                                        .on_point(move |hovered, window, cx| {
                                                             transitions::set_target(
                                                                 "music-drill-shuffle",
                                                                 if *hovered { 1.0 } else { 0.0 },
@@ -1318,7 +1193,7 @@ fn render_music_drilldown_view(
                                                                 cx,
                                                             );
                                                         })
-                                                        .on_click(move |_, _, cx| {
+                                                        .on_press(move |_, _, cx| {
                                                             let q_vec = shuffle_queue.clone();
                                                             st_shuffle.update(cx, |s, cx| {
                                                                 s.play_music_queue(
@@ -1326,23 +1201,11 @@ fn render_music_drilldown_view(
                                                                 );
                                                             });
                                                         })
-                                                        .child(hover_pill_layer(
-                                                            shuffle_t,
-                                                            1.5,
-                                                            radii::pill(),
-                                                            lerp_hsla(
+                                                        .child(hover_pill_layer(shuffle_t, 1.5, radii::pill(), lerp_hsla(
                                                                 pill_bg,
                                                                 colors::pill_hover(),
                                                                 shuffle_t,
-                                                            ),
-                                                            lerp_hsla(
-                                                                colors::border_subtle(),
-                                                                colors::border_strong(),
-                                                                shuffle_t,
-                                                            ),
-                                                            colors::hover_glow(),
-                                                            0.24,
-                                                        ))
+                                                            )))
                                                         .child(icon(
                                                             IconName::Shuffle,
                                                             metrics.s(14.),

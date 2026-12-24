@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::ui::key_nav::{self, KeyNav};
 use crate::i18n::{tr, trf};
 use std::cell::Cell;
 use crate::ui::widgets::ellipsis_text::ellipsis;
@@ -31,11 +32,10 @@ use crate::backend::models::{
 };
 use crate::backend::federation;
 use crate::backend::models::FederatedItemRef;
-use crate::backend::normalizer::build_image_url;
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::theme::{
-    self, colors, format_bytes, format_kbps, format_runtime_hm, hover_pill_layer, lerp_hsla,
+    self, colors, format_bytes, format_kbps, hover_pill_layer, lerp_hsla,
     radii,
 };
 use crate::ui::transitions;
@@ -46,7 +46,9 @@ const IDLE_HUD_TIMEOUT_MS: u64 = 2600;
 /// How long picture-in-picture's controls stay after the pointer last moved over it, where the
 /// desktop doesn't say when the pointer is over a window (macOS, while it isn't the active one).
 const PIP_POINTER_SHOW_MS: u64 = 2500;
-const PAUSE_SHOWCASE_DELAY_MS: u64 = 2000;
+/// How long the pointer rests before moving it must wake the view at once.
+const POINTER_REST_MS: u64 = 2000;
+const LABEL_KEY: &str = "ip-paused-label";
 /// The skip button stays up this long after the playhead enters a segment, then shows only with
 /// the rest of the controls.
 const SKIP_PROMPT_AUTO_HIDE_MS: u64 = 8000;
@@ -242,9 +244,6 @@ pub struct InbuiltPlayerView {
     /// Seasons being fetched in the background so the next episode is known before it's needed.
     prefetching_seasons: HashSet<String>,
     last_activity: Instant,
-    /// The video was last paused (or played) from the keyboard or media keys: the controls then
-    /// stay hidden while it is paused, as they do while it plays.
-    quiet_pause: bool,
     /// The window's bounds and the pointer's place in it at the last pointer move (or the first
     /// frame), to tell the user moving the pointer from a move the window reports by itself.
     last_pointer: Option<(gpui::Bounds<Pixels>, gpui::Point<Pixels>)>,
@@ -256,6 +255,11 @@ pub struct InbuiltPlayerView {
     /// The `sub-pos` last sent, and to which player: subtitles move above the controls while
     /// they show.
     sub_pos_sent: Option<(usize, i64)>,
+}
+
+/// Text size in the menus and cards over the film, which are read from the sofa.
+fn menu_ft(px: f32) -> f32 {
+    crate::ui::theme::ft(px) * 1.3
 }
 
 impl InbuiltPlayerView {
@@ -311,7 +315,6 @@ impl InbuiltPlayerView {
             up_next_dismissed: false,
             prefetching_seasons: HashSet::new(),
             last_activity: Instant::now(),
-            quiet_pause: false,
             last_pointer: None,
             sub_pos_sent: None,
             paused_since: initial_paused,
@@ -1188,7 +1191,6 @@ impl InbuiltPlayerView {
         let Some(sess) = self.session.as_ref() else {
             return;
         };
-        self.quiet_pause = true;
         match command {
             MediaCommand::Play => sess.player.set_paused(false),
             MediaCommand::Pause => sess.player.set_paused(true),
@@ -1248,14 +1250,17 @@ impl InbuiltPlayerView {
     }
 
     fn has_popover_open(&self) -> bool {
-        self.subtitles_menu_open || self.audio_menu_open || self.info_panel_open || self.episodes_drawer_open
+        self.subtitles_menu_open
+            || self.audio_menu_open
+            || self.info_panel_open
+            || self.episodes_drawer_open
     }
 
-    /// Whether the controls are showing: while paused (unless from the keyboard) or in use, and
-    /// for a while after the pointer last moved. Keys never bring them up. The app-drawn title
+    /// Whether the controls are showing: while paused or in use, and for a while after the pointer
+    /// last moved. Keys other than pause don't bring them up. The app-drawn title
     /// bar, where there is one, follows them.
     pub fn hud_visible(&self) -> bool {
-        (self.snapshot.paused && !self.quiet_pause)
+        self.snapshot.paused
             || self.has_popover_open()
             || self.dragging_seek
             || self.dragging_volume
@@ -1395,7 +1400,6 @@ impl InbuiltPlayerView {
     /// The pointer or a click was used: bring the controls up for a while.
     fn touch_activity(&mut self) {
         self.last_activity = Instant::now();
-        self.quiet_pause = false;
     }
 
     fn close_all_popups(&mut self) {
@@ -1484,6 +1488,22 @@ impl InbuiltPlayerView {
         if self.app_state.read(cx).active_modal.is_some() {
             return;
         }
+        // With a menu open, the arrows and Enter are for the menu.
+        if (self.subtitles_menu_open || self.audio_menu_open || self.episodes_drawer_open)
+            && !event.keystroke.modifiers.modified()
+        {
+            let key = event.keystroke.key.as_str();
+            let used = match key_nav::Direction::from_key(key) {
+                Some(dir) => key_nav::step(dir, window),
+                None => matches!(key, "enter" | "space") && key_nav::activate(window, cx),
+            };
+            if used {
+                self.touch_activity();
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
         // Keys work the player without bringing up its controls.
         let sub_lang = self
             .app_state
@@ -1495,7 +1515,6 @@ impl InbuiltPlayerView {
             && let Some(said) =
                 playback_key(&sess.player, &event.keystroke, &mut self.last_sub, &sub_lang)
         {
-            self.quiet_pause = true;
             if let Some(text) = said {
                 self.flash(text, cx);
             }
@@ -1523,6 +1542,19 @@ impl InbuiltPlayerView {
                     self.info_panel_open = false;
                     self.episodes_drawer_open = false;
                     self.season_dropdown_open = false;
+                    key_nav::enter_menu(window);
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "a" => {
+                self.audio_menu_open = !self.audio_menu_open;
+                if self.audio_menu_open {
+                    self.subtitles_menu_open = false;
+                    self.info_panel_open = false;
+                    self.episodes_drawer_open = false;
+                    self.season_dropdown_open = false;
+                    key_nav::enter_menu(window);
                 }
                 cx.notify();
                 cx.stop_propagation();
@@ -1535,6 +1567,7 @@ impl InbuiltPlayerView {
                         self.subtitles_menu_open = false;
                         self.audio_menu_open = false;
                         self.info_panel_open = false;
+                        key_nav::enter_menu(window);
                     }
                     cx.notify();
                     cx.stop_propagation();
@@ -1647,15 +1680,14 @@ impl Render for InbuiltPlayerView {
         let hud_visible = self.hud_visible();
         self.sync_subtitle_position(hud_visible, f32::from(window.viewport_size().height));
 
-        let show_pause_showcase = snap.paused
-            && self
-                .paused_since
-                .is_some_and(|t| t.elapsed() >= Duration::from_millis(PAUSE_SHOWCASE_DELAY_MS))
-            && self.last_activity.elapsed() >= Duration::from_millis(PAUSE_SHOWCASE_DELAY_MS)
+        // A paused film gets its label at once, stuck on over the picture.
+        let show_label = snap.paused
+            && snap.file_loaded
             && !has_popover_open
             && !self.dragging_seek
-            && !snap.buffering
             && snap.error.is_none();
+        transitions::set_target(LABEL_KEY, if show_label { 1.0 } else { 0.0 }, 340, window, cx);
+        let label_t = transitions::is_hover_animated(LABEL_KEY);
 
         let (progress_frac, cached_frac) =
             compute_seek_fractions(snap.position_secs, snap.cache_end_secs, snap.cache_duration_secs, snap.duration_secs);
@@ -1667,11 +1699,10 @@ impl Render for InbuiltPlayerView {
 
         let is_fullscreen = window.is_fullscreen();
         let vp = window.viewport_size();
-        let (sub_style, active_session, mpv_cfg_cache_mb, home_prefs) = {
+        let (sub_style, mpv_cfg_cache_mb, home_prefs) = {
             let s = self.app_state.read(cx);
             (
                 s.subtitle_settings,
-                self.session.as_ref().and_then(|p| s.session_for_item(&p.item)),
                 s.mpv_settings.cache_size.clone(),
                 s.home_prefs.clone(),
             )
@@ -1690,13 +1721,18 @@ impl Render for InbuiltPlayerView {
 
         let can_show_episodes = self.has_series_episodes();
         let seek_track_h = if self.seek_hovered || self.dragging_seek {
-            metrics.s(7.5)
+            metrics.d(16.0)
         } else {
-            metrics.s(5.0)
+            metrics.d(10.0)
         };
-        let btn_sz = metrics.s(42.0);
-        let top_btn_sz = metrics.s(42.0);
-        let hud_pad_x = metrics.s(28.0);
+        // Menus and cards over the film are read from the sofa too.
+        let menu_metrics = metrics.larger(1.6);
+        let btn_sz = metrics.d(80.0);
+        let btn_icon = metrics.d(40.0);
+        let play_t = transitions::is_hover_animated("ip-play-toggle");
+        let play_fg = lerp_hsla(colors::white(), colors::on_accent(), play_t);
+        let top_btn_sz = metrics.d(80.0);
+        let hud_pad_x = metrics.d(68.0);
 
         // "Up next" over the credits (or the last seconds). It takes the bottom-right spot, and
         // its Play now replaces Skip Credits there.
@@ -1709,7 +1745,7 @@ impl Render for InbuiltPlayerView {
                     && !snap.eof_reached
                     && snap.position_secs >= w.show_at_secs
                     && !has_popover_open
-                    && !show_pause_showcase
+
                     && snap.error.is_none()
             })
             .map(|(w, next)| {
@@ -1727,7 +1763,7 @@ impl Render for InbuiltPlayerView {
             })
             .and_then(|(idx, _)| self.segments.get(idx))
             .map(|seg| seg.kind.skip_label())
-            .filter(|_| !has_popover_open && !show_pause_showcase && snap.error.is_none() && up_next.is_none());
+            .filter(|_| !has_popover_open && snap.error.is_none() && up_next.is_none());
         let auto_skip_notice = self
             .auto_skip_notice
             .filter(|(_, at)| at.elapsed() < Duration::from_millis(AUTO_SKIP_NOTICE_MS))
@@ -1736,7 +1772,7 @@ impl Render for InbuiltPlayerView {
             .filter(|_| {
                 skip_label.is_none()
                     && !has_popover_open
-                    && !show_pause_showcase
+
                     && snap.error.is_none()
             });
         // The bottom-right spot shows one thing at a time: a Skip button, else the per-show
@@ -1745,7 +1781,7 @@ impl Render for InbuiltPlayerView {
             && up_next.is_none()
             && auto_skip_notice.is_none()
             && !has_popover_open
-            && !show_pause_showcase
+
             && snap.error.is_none();
         let show_skip_question = self
             .show_skip_question
@@ -1762,7 +1798,7 @@ impl Render for InbuiltPlayerView {
             .map(|(text, _)| text);
         // One fixed spot just above the controls, whether or not they are showing: the mouse move
         // that brings the controls up must not move the button out from under the pointer.
-        let skip_bottom = metrics.s(128.0);
+        let skip_bottom = metrics.d(236.0);
 
         div()
             .id("inbuilt-player-root")
@@ -1801,7 +1837,7 @@ impl Render for InbuiltPlayerView {
                     // move brings back hidden controls or ends the pause showcase (each needs two
                     // seconds of stillness), so they show at once even when no frames arrive.
                     if this.last_activity.elapsed()
-                        >= Duration::from_millis(PAUSE_SHOWCASE_DELAY_MS)
+                        >= Duration::from_millis(POINTER_REST_MS)
                     {
                         cx.notify();
                     }
@@ -1899,7 +1935,7 @@ impl Render for InbuiltPlayerView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .text_size(px(menu_ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::white())
                                 .child(spinner("pip-stream-spinner", 14., colors::white()))
@@ -1943,65 +1979,37 @@ impl Render for InbuiltPlayerView {
                         ),
                 )
             })
-            // Error banner if stream failed
             .when_some(snap.error.clone(), |root, err| {
                 root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .max_w(px(520.))
-                                .p(px(22.))
-                                .rounded(radii::control())
-                                .bg(colors::surface())
-                                .border_1()
-                                .border_color(colors::red_border())
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .text_size(px(crate::ui::theme::ft(15.)))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(colors::red_light())
-                                        .child(icon(IconName::AlertCircle, 18., colors::red_light()))
-                                        .child(tr("Inbuilt Playback Error")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(crate::ui::theme::ft(13.)))
-                                        .text_color(colors::text_secondary())
-                                        .child(err),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .child(
-                                            div()
-                                                .id("inbuilt-err-back")
-                                                .cursor(CursorStyle::PointingHand)
-                                                .px(px(16.))
-                                                .py(px(8.))
-                                                .rounded(radii::pill())
-                                                .bg(colors::white())
-                                                .text_size(px(crate::ui::theme::ft(12.)))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(colors::black())
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.close_player(Some(window), cx);
-                                                }))
-                                                .child(tr("Back")),
-                                        ),
-                                ),
-                        ),
+                    div().absolute().inset_0().flex().items_center().justify_center().child(
+                        div()
+                            .w(px(metrics.d(900.)))
+                            .p(px(metrics.d(40.)))
+                            .rounded(radii::control())
+                            .bg(colors::surface())
+                            .text_size(px(metrics.d(27.)))
+                            .line_height(gpui::relative(1.4))
+                            .child(super::label::printed_title(
+                                tr("This video didn't open"),
+                                metrics.d(48.),
+                            ))
+                            .child(
+                                div()
+                                    .mt(px(metrics.d(16.)))
+                                    .mb(px(metrics.d(32.)))
+                                    .text_color(colors::text_secondary())
+                                    .child(err),
+                            )
+                            .child(div().flex().child(crate::ui::widgets::button::button(
+                                "inbuilt-err-back",
+                                None,
+                                tr("Back"),
+                                crate::ui::widgets::button::On::Page,
+                                true,
+                                &metrics,
+                                cx.listener(|this, _, window, cx| this.close_player(Some(window), cx)),
+                            ))),
+                    ),
                 )
             })
             // Smooth non-blocking top gradient fade when HUD is visible
@@ -2037,17 +2045,10 @@ impl Render for InbuiltPlayerView {
                         )),
                 )
             })
-            // Idle Paused Showcase Overlay (Logo, Episode Title, Year/Rating/Badge/S:E, Overview)
-            .when(show_pause_showcase, |root| {
-                if let Some(ref s_info) = session_info {
-                    root.child(render_paused_showcase(
-                        &s_info.item,
-                        active_session.as_ref(),
-                        &metrics,
-                    ))
-                } else {
-                    root
-                }
+            .when(label_t > 0.01, |root| {
+                root.children(session_info.as_ref().and_then(|info| {
+                    render_paused_label(&info.item, &snap, label_t, show_label, &metrics)
+                }))
             })
             // Top OSD Header Bar (Left Back arrow, Centered Title + Subtitle, Right Stream Info)
             .when(hud_visible, |root| {
@@ -2081,7 +2082,7 @@ impl Render for InbuiltPlayerView {
                                             "ip-back-btn",
                                             IconName::ArrowLeft,
                                             top_btn_sz,
-                                            metrics.s(20.5),
+                                            btn_icon,
                                             false,
                                             colors::white(),
                                             cx.listener(|this, _, window, cx| {
@@ -2097,21 +2098,21 @@ impl Render for InbuiltPlayerView {
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .max_w(px(metrics.s(680.)))
+                                .max_w(px(metrics.d(1100.)))
                                 .gap(px(metrics.s(3.)))
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(metrics.t(19.)))
+                                        .text_size(px(metrics.d(34.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::white())
-                                        .child(ellipsis(top_title)),
+                                        .child(ellipsis(if show_label { String::new() } else { top_title })),
                                 )
-                                .when_some(top_subtitle, |col, sub| {
+                                .when_some(top_subtitle.filter(|_| !show_label), |col, sub| {
                                     col.child(
                                         div()
                                             .truncate()
-                                            .text_size(px(metrics.t(14.5)))
+                                            .text_size(px(metrics.d(26.)))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(gpui::rgba(0xFFFFFFB8))
                                             .child(ellipsis(sub)),
@@ -2131,7 +2132,7 @@ impl Render for InbuiltPlayerView {
                                     "ip-info-btn",
                                     IconName::Info,
                                     top_btn_sz,
-                                    metrics.s(19.5),
+                                    btn_icon,
                                     self.info_panel_open,
                                     colors::white(),
                                     cx.listener(|this, _, _, cx| {
@@ -2154,7 +2155,7 @@ impl Render for InbuiltPlayerView {
                         s_info,
                         &snap,
                         &mpv_cfg_cache_mb,
-                        &metrics,
+                        &menu_metrics,
                         cx,
                     ))
                 } else {
@@ -2163,15 +2164,15 @@ impl Render for InbuiltPlayerView {
             })
             // Separate Subtitles Popover (Bottom-right above Subtitles button)
             .when(self.subtitles_menu_open && hud_visible, |root| {
-                root.child(self.render_subtitles_popover(&snap.tracks, snap.sub_visible, sub_style, &metrics, cx))
+                root.child(self.render_subtitles_popover(&snap.tracks, snap.sub_visible, sub_style, &menu_metrics, cx)).child(key_nav::chosen_ring())
             })
             // Audio Track & Playback Speed Popover (Bottom-right)
             .when(self.audio_menu_open && hud_visible, |root| {
-                root.child(self.render_audio_speed_popover(&snap, &metrics, cx))
+                root.child(self.render_audio_speed_popover(&snap, &menu_metrics, cx)).child(key_nav::chosen_ring())
             })
             // Episodes Drawer Overlay (Bottom above seeker)
             .when(self.episodes_drawer_open && hud_visible && can_show_episodes, |root| {
-                root.child(self.render_episodes_drawer(&metrics, cx))
+                root.child(self.render_episodes_drawer(&menu_metrics, cx)).child(key_nav::chosen_ring())
             })
             // Bottom Seeker + Transport Row
             .when(hud_visible, |root| {
@@ -2184,10 +2185,10 @@ impl Render for InbuiltPlayerView {
                         .right_0()
                         .px(px(hud_pad_x))
                         .pt(px(metrics.s(10.)))
-                        .pb(px(metrics.s(22.)))
+                        .pb(px(metrics.d(40.)))
                         .flex()
                         .flex_col()
-                        .gap(px(metrics.s(10.)))
+                        .gap(px(metrics.d(18.)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         // Hover Timestamp Readout above Seek Thumb
                         .when_some(
@@ -2222,15 +2223,13 @@ impl Render for InbuiltPlayerView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .ml(px(-metrics.s(24.)))
+                                                        .ml(px(-metrics.d(50.)))
                                                         .px(px(metrics.s(8.)))
                                                         .py(px(metrics.s(3.)))
-                                                        .rounded(px(6.))
+                                                        .rounded(radii::pill())
                                                         .bg(gpui::rgba(0x141418EC))
-                                                        .border_1()
-                                                        .border_color(colors::border_medium())
                                                         .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.t(12.)))
+                                                        .text_size(px(metrics.d(26.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::white())
                                                         .child(format_hms(hover_sec)),
@@ -2239,16 +2238,16 @@ impl Render for InbuiltPlayerView {
                                 )
                             },
                         )
-                        // Seeker Bar (Dark base + Gray Cache Buffer + White Active Progress + Thumb)
                         .child(
                             div()
                                 .id("ip-seek-hit")
+                                .mx(px(metrics.d(12.)))
                                 .cursor(CursorStyle::PointingHand)
                                 .w_full()
-                                .h(px(metrics.s(24.)))
+                                .h(px(metrics.d(36.)))
                                 .flex()
                                 .items_center()
-                                .on_hover(cx.listener(|this, hovered, _, cx| {
+                                .on_point(cx.listener(|this, hovered, _, cx| {
                                     this.seek_hovered = *hovered;
                                     if !*hovered && !this.dragging_seek {
                                         this.hover_seek_secs = None;
@@ -2290,7 +2289,6 @@ impl Render for InbuiltPlayerView {
                                                     .bg(gpui::rgba(0xFFFFFF5A)),
                                             )
                                         })
-                                        // Current Playback Fill (White)
                                         .child(
                                             div()
                                                 .absolute()
@@ -2299,11 +2297,11 @@ impl Render for InbuiltPlayerView {
                                                 .left_0()
                                                 .w(gpui::relative(progress_frac))
                                                 .rounded(radii::pill())
-                                                .bg(colors::white()),
+                                                .bg(colors::accent()),
                                         )
                                         // Thumb on hover / drag
                                         .when(self.seek_hovered || self.dragging_seek, |track| {
-                                            let thumb_sz = metrics.s(15.);
+                                            let thumb_sz = metrics.d(30.);
                                             track.child(
                                                 div()
                                                     .absolute()
@@ -2321,8 +2319,7 @@ impl Render for InbuiltPlayerView {
                                                             .ml(px(-thumb_sz * 0.5))
                                                             .size(px(thumb_sz))
                                                             .rounded(radii::pill())
-                                                            .bg(colors::white())
-                                                            .shadow_md(),
+                                                            .bg(colors::accent()),
                                                     ),
                                             )
                                         }),
@@ -2346,11 +2343,11 @@ impl Render for InbuiltPlayerView {
                                                 .id("ip-play-toggle")
                                                 .relative()
                                                 .cursor(CursorStyle::PointingHand)
-                                                .size(px(metrics.s(44.)))
+                                                .size(px(btn_sz))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .on_hover(|h, w, cx| {
+                                                .on_point(|h, w, cx| {
                                                     transitions::set_target(
                                                         "ip-play-toggle",
                                                         if *h { 1.0 } else { 0.0 },
@@ -2359,51 +2356,35 @@ impl Render for InbuiltPlayerView {
                                                         cx,
                                                     );
                                                 })
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_press(cx.listener(|this, _, _, cx| {
                                                     this.touch_activity();
                                                     if let Some(sess) = this.session.as_ref() {
                                                         sess.player.toggle_pause();
                                                     }
                                                     cx.notify();
                                                 }))
-                                                .child(hover_pill_layer(
-                                                    transitions::is_hover_animated("ip-play-toggle"),
-                                                    1.0,
-                                                    radii::pill(),
-                                                    lerp_hsla(
-                                                        gpui::rgba(0xFFFFFF00).into(),
-                                                        gpui::rgba(0xFFFFFF22).into(),
-                                                        transitions::is_hover_animated("ip-play-toggle"),
-                                                    ),
-                                                    lerp_hsla(
-                                                        gpui::rgba(0xFFFFFF00).into(),
-                                                        gpui::rgba(0xFFFFFF2A).into(),
-                                                        transitions::is_hover_animated("ip-play-toggle"),
-                                                    ),
-                                                    colors::white(),
-                                                    0.15,
-                                                ))
+                                                .child(hover_pill_layer(play_t, 0.0, radii::pill(), theme::with_alpha(colors::accent(), play_t)))
                                                 .child(if snap.paused {
-                                                    icon(IconName::PlayFilled, metrics.s(20.), colors::white())
+                                                    icon(IconName::PlayFilled, btn_icon, play_fg)
                                                         .into_any_element()
                                                 } else {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(px(metrics.s(4.)))
+                                                        .gap(px(metrics.d(8.)))
                                                         .child(
                                                             div()
-                                                                .w(px(metrics.s(4.5)))
-                                                                .h(px(metrics.s(16.5)))
+                                                                    .w(px(metrics.d(10.)))
+                                                                .h(px(metrics.d(32.)))
                                                                 .rounded(px(1.5))
-                                                                .bg(colors::white()),
+                                                                .bg(play_fg),
                                                         )
                                                         .child(
                                                             div()
-                                                                .w(px(metrics.s(4.5)))
-                                                                .h(px(metrics.s(16.5)))
+                                                                    .w(px(metrics.d(10.)))
+                                                                .h(px(metrics.d(32.)))
                                                                 .rounded(px(1.5))
-                                                                .bg(colors::white()),
+                                                                .bg(play_fg),
                                                         )
                                                         .into_any_element()
                                                 }),
@@ -2412,7 +2393,7 @@ impl Render for InbuiltPlayerView {
                                             "ip-seek-back",
                                             IconName::Rewind10,
                                             btn_sz,
-                                            metrics.s(24.5),
+                                            btn_icon,
                                             false,
                                             colors::white(),
                                             cx.listener(|this, _, _, cx| {
@@ -2427,7 +2408,7 @@ impl Render for InbuiltPlayerView {
                                             "ip-seek-fwd",
                                             IconName::Forward10,
                                             btn_sz,
-                                            metrics.s(24.5),
+                                            btn_icon,
                                             false,
                                             colors::white(),
                                             cx.listener(|this, _, _, cx| {
@@ -2443,7 +2424,7 @@ impl Render for InbuiltPlayerView {
                                                 "ip-next-ep",
                                                 IconName::SkipForward,
                                                 btn_sz,
-                                                metrics.s(20.),
+                                                btn_icon,
                                                 false,
                                                 colors::white(),
                                                 cx.listener(|this, _, window, cx| {
@@ -2465,7 +2446,7 @@ impl Render for InbuiltPlayerView {
                                                 IconName::Volume2
                                             },
                                             btn_sz,
-                                            metrics.s(20.),
+                                            btn_icon,
                                             false,
                                             if snap.muted || snap.volume <= 0.5 {
                                                 gpui::rgba(0xFFFFFF99).into()
@@ -2489,9 +2470,9 @@ impl Render for InbuiltPlayerView {
                                                     },
                                                 ))
                                                 .cursor(CursorStyle::PointingHand)
-                                                .w(px(metrics.s(92.)))
-                                                .h(px(metrics.s(22.)))
-                                                .pr(px(metrics.s(6.)))
+                                                .w(px(metrics.d(170.)))
+                                                .h(px(metrics.d(44.)))
+                                                .pr(px(metrics.d(12.)))
                                                 .flex()
                                                 .items_center()
                                                 .on_mouse_down(
@@ -2507,7 +2488,7 @@ impl Render for InbuiltPlayerView {
                                                     div()
                                                         .relative()
                                                         .w_full()
-                                                        .h(px(metrics.s(5.)))
+                                                        .h(px(metrics.d(10.)))
                                                         .rounded(radii::pill())
                                                         .bg(gpui::rgba(0xFFFFFF2E))
                                                         .child(BoundsTracker {
@@ -2529,7 +2510,8 @@ impl Render for InbuiltPlayerView {
                                                 .items_center()
                                                 .gap(px(metrics.s(5.)))
                                                 .font_family(theme::FONT_MONO)
-                                                .text_size(px(metrics.t(13.5)))
+                                                .text_size(px(metrics.d(28.)))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .child(
                                                     div()
                                                         .text_color(colors::white())
@@ -2558,7 +2540,7 @@ impl Render for InbuiltPlayerView {
                                                 "ip-episodes-btn",
                                                 IconName::ListVideo,
                                                 btn_sz,
-                                                metrics.s(20.5),
+                                                btn_icon,
                                                 self.episodes_drawer_open,
                                                 colors::white(),
                                                 cx.listener(|this, _, _, cx| {
@@ -2579,7 +2561,7 @@ impl Render for InbuiltPlayerView {
                                             "ip-pip-btn",
                                             IconName::Pip,
                                             btn_sz,
-                                            metrics.s(20.5),
+                                            btn_icon,
                                             false,
                                             colors::white(),
                                             cx.listener(|this, _, window, cx| {
@@ -2591,7 +2573,7 @@ impl Render for InbuiltPlayerView {
                                             "ip-subtitles-btn",
                                             IconName::Subtitles,
                                             btn_sz,
-                                            metrics.s(20.5),
+                                            btn_icon,
                                             self.subtitles_menu_open,
                                             colors::white(),
                                             cx.listener(|this, _, _, cx| {
@@ -2610,7 +2592,7 @@ impl Render for InbuiltPlayerView {
                                             "ip-audio-btn",
                                             IconName::Settings,
                                             btn_sz,
-                                            metrics.s(20.),
+                                            btn_icon,
                                             self.audio_menu_open,
                                             colors::white(),
                                             cx.listener(|this, _, _, cx| {
@@ -2632,7 +2614,7 @@ impl Render for InbuiltPlayerView {
                                                 IconName::Maximize2
                                             },
                                             btn_sz,
-                                            metrics.s(20.),
+                                            btn_icon,
                                             false,
                                             colors::white(),
                                             cx.listener(|this, _, window, _| {
@@ -2645,25 +2627,25 @@ impl Render for InbuiltPlayerView {
                 )
             })
             .when_some(up_next, |root, (next, secs_left)| {
-                root.child(self.render_up_next_card(&next, secs_left, skip_bottom, hud_pad_x, &metrics, cx))
+                root.child(self.render_up_next_card(&next, secs_left, skip_bottom, hud_pad_x, &menu_metrics, cx))
             })
             .when_some(skip_label, |root, label| {
-                root.child(self.render_skip_segment_button(label, skip_bottom, hud_pad_x, &metrics, cx))
+                root.child(self.render_skip_segment_button(label, skip_bottom, hud_pad_x, &menu_metrics, cx))
             })
             .when_some(
                 self.message
                     .clone()
                     .filter(|(_, at)| at.elapsed() < Duration::from_millis(PLAYER_MESSAGE_MS)),
-                |root, (text, _)| root.child(player_message(text, metrics.s(96.), metrics.t(15.))),
+                |root, (text, _)| root.child(player_message(text, metrics.d(180.), metrics.d(30.))),
             )
             .when_some(auto_skip_notice, |root, label| {
-                root.child(self.render_auto_skip_notice(label, skip_bottom, hud_pad_x, &metrics, cx))
+                root.child(self.render_auto_skip_notice(label, skip_bottom, hud_pad_x, &menu_metrics, cx))
             })
             .when_some(show_skip_question, |root, q| {
-                root.child(self.render_show_skip_question(&q.series_name, skip_bottom, hud_pad_x, &metrics, cx))
+                root.child(self.render_show_skip_question(&q.series_name, skip_bottom, hud_pad_x, &menu_metrics, cx))
             })
             .when_some(skip_confirm, |root, text| {
-                root.child(render_skip_confirm(text, skip_bottom, hud_pad_x, &metrics))
+                root.child(render_skip_confirm(text, skip_bottom, hud_pad_x, &menu_metrics))
             })
     }
 }
@@ -2697,23 +2679,15 @@ impl InbuiltPlayerView {
                     .text_size(px(metrics.t(15.)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(fg)
-                    .on_hover(|h, w, cx| {
+                    .on_point(|h, w, cx| {
                         transitions::set_target("ip-skip-seg", if *h { 1.0 } else { 0.0 }, 160, w, cx);
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_press(cx.listener(|this, _, window, cx| {
                         this.touch_activity();
                         transitions::set_target("ip-skip-seg", 0.0, 0, window, cx);
                         this.skip_active_segment(cx);
                     }))
-                    .child(hover_pill_layer(
-                        t,
-                        1.5,
-                        radii::pill(),
-                        lerp_hsla(gpui::rgba(0x0B0B0ED9).into(), colors::white(), t),
-                        lerp_hsla(gpui::rgba(0xFFFFFF59).into(), colors::white(), t),
-                        colors::white(),
-                        0.22,
-                    ))
+                    .child(hover_pill_layer(t, 1.5, radii::pill(), lerp_hsla(gpui::rgba(0x0B0B0ED9).into(), colors::white(), t)))
                     .child(label)
                     .child(icon(IconName::SkipForward, metrics.s(17.), fg)),
             )
@@ -2799,8 +2773,8 @@ impl InbuiltPlayerView {
                                             .text_color(gpui::rgba(0xFFFFFF99))
                                             .child(match secs_left {
                                                 Some(s) if s > 0 => trf("UP NEXT IN {}s", &[&s]),
-                                                Some(_) => tr("STARTING…").to_string(),
-                                                None => tr("UP NEXT").to_string(),
+                                                Some(_) => tr("Starting…").to_string(),
+                                                None => tr("Up next").to_string(),
                                             }),
                                     )
                                     .child(
@@ -2984,23 +2958,15 @@ impl InbuiltPlayerView {
                             .text_size(px(metrics.t(14.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(fg)
-                            .on_hover(|h, w, cx| {
+                            .on_point(|h, w, cx| {
                                 transitions::set_target("ip-skip-undo", if *h { 1.0 } else { 0.0 }, 160, w, cx);
                             })
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_press(cx.listener(|this, _, window, cx| {
                                 this.touch_activity();
                                 transitions::set_target("ip-skip-undo", 0.0, 0, window, cx);
                                 this.undo_auto_skip(cx);
                             }))
-                            .child(hover_pill_layer(
-                                t,
-                                1.0,
-                                radii::pill(),
-                                lerp_hsla(gpui::rgba(0xFFFFFF00).into(), colors::white(), t),
-                                lerp_hsla(gpui::rgba(0xFFFFFF00).into(), colors::white(), t),
-                                colors::white(),
-                                0.18,
-                            ))
+                            .child(hover_pill_layer(t, 1.0, radii::pill(), lerp_hsla(gpui::rgba(0xFFFFFF00).into(), colors::white(), t)))
                             .child(icon(IconName::RotateCcw, metrics.s(14.), fg))
                             .child(tr("Undo")),
                     ),
@@ -3048,11 +3014,11 @@ impl InbuiltPlayerView {
         div()
             .id("ip-subtitles-popover")
             .absolute()
-            .bottom(px(metrics.s(102.)))
+            .bottom(px(metrics.d(200.)))
             .right(px(metrics.s(28.)))
             .w(px(metrics.s(376.).min((metrics.vw - metrics.s(56.)).max(260.))))
             .max_h(px(sub_pop_max_h))
-            .overflow_y_scroll()
+            .scroll_list()
             .p(px(16.))
             .rounded(radii::modal())
             .bg(gpui::rgba(0x131317F2))
@@ -3061,6 +3027,7 @@ impl InbuiltPlayerView {
             .shadow_2xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(key_nav::layer())
             .flex()
             .flex_col()
             .gap(px(14.))
@@ -3075,7 +3042,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .text_size(px(crate::ui::theme::ft(13.5)))
+                            .text_size(px(menu_ft(13.5)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::white())
                             .child(icon(IconName::Subtitles, 15., colors::white()))
@@ -3091,7 +3058,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.subtitles_menu_open = false;
                                 cx.notify();
                             }))
@@ -3104,7 +3071,7 @@ impl InbuiltPlayerView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(section_label(tr("SUBTITLE TRACK")))
+                    .child(section_label(tr("Subtitle track")))
                     .child(
                         div()
                             .id("ip-sid-no")
@@ -3126,7 +3093,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px(crate::ui::theme::ft(12.)))
+                            .text_size(px(menu_ft(12.)))
                             .font_weight(if sub_off {
                                 gpui::FontWeight::BOLD
                             } else {
@@ -3137,7 +3104,7 @@ impl InbuiltPlayerView {
                             } else {
                                 colors::text_secondary()
                             })
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.touch_activity();
                                 if let Some(sess) = this.session.as_ref() {
                                     sess.player.set_subtitles_visible(false);
@@ -3175,7 +3142,7 @@ impl InbuiltPlayerView {
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
-                            .text_size(px(crate::ui::theme::ft(12.)))
+                            .text_size(px(menu_ft(12.)))
                             .font_weight(if active {
                                 gpui::FontWeight::BOLD
                             } else {
@@ -3186,7 +3153,7 @@ impl InbuiltPlayerView {
                             } else {
                                 colors::text_secondary()
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.touch_activity();
                                 if let Some(sess) = this.session.as_ref() {
                                     // Showing the hidden track needs no switch (and no rebuffer).
@@ -3211,7 +3178,7 @@ impl InbuiltPlayerView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(section_label(tr("TEXT SIZE")))
+                    .child(section_label(tr("Text size")))
                     .child(
                         div()
                             .grid()
@@ -3225,25 +3192,25 @@ impl InbuiltPlayerView {
                                     .py(px(6.))
                                     .rounded(px(8.))
                                     .bg(if active {
-                                        colors::white()
+                                        colors::accent()
                                     } else {
                                         colors::pill_surface()
                                     })
                                     .border_1()
                                     .border_color(if active {
-                                        colors::white()
+                                        colors::accent()
                                     } else {
                                         colors::border_faint()
                                     })
                                     .text_center()
-                                    .text_size(px(crate::ui::theme::ft(11.5)))
+                                    .text_size(px(menu_ft(11.5)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active {
                                         colors::black()
                                     } else {
                                         colors::text_secondary()
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         this.touch_activity();
                                         this.update_sub_style(|s| s.size = sz, cx);
                                     }))
@@ -3257,7 +3224,7 @@ impl InbuiltPlayerView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(section_label(tr("BACKGROUND")))
+                    .child(section_label(tr("Background")))
                     .child(
                         div()
                             .grid()
@@ -3272,25 +3239,25 @@ impl InbuiltPlayerView {
                                     .px(px(8.))
                                     .rounded(px(8.))
                                     .bg(if active {
-                                        colors::white()
+                                        colors::accent()
                                     } else {
                                         colors::pill_surface()
                                     })
                                     .border_1()
                                     .border_color(if active {
-                                        colors::white()
+                                        colors::accent()
                                     } else {
                                         colors::border_faint()
                                     })
                                     .text_center()
-                                    .text_size(px(crate::ui::theme::ft(11.5)))
+                                    .text_size(px(menu_ft(11.5)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active {
                                         colors::black()
                                     } else {
                                         colors::text_secondary()
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         this.touch_activity();
                                         this.update_sub_style(|s| s.background = bg_mode, cx);
                                     }))
@@ -3304,7 +3271,7 @@ impl InbuiltPlayerView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(section_label(tr("TEXT COLOR")))
+                    .child(section_label(tr("Text color")))
                     .child(
                         div()
                             .flex()
@@ -3325,7 +3292,7 @@ impl InbuiltPlayerView {
                                     })
                                     .border_1()
                                     .border_color(if active {
-                                        colors::white()
+                                        colors::accent()
                                     } else {
                                         colors::border_faint()
                                     })
@@ -3333,7 +3300,7 @@ impl InbuiltPlayerView {
                                     .flex_col()
                                     .items_center()
                                     .gap(px(4.))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         this.touch_activity();
                                         this.update_sub_style(|s| s.color = col, cx);
                                     }))
@@ -3347,7 +3314,7 @@ impl InbuiltPlayerView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::ui::theme::ft(10.)))
+                                            .text_size(px(menu_ft(10.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(if active {
                                                 colors::white()
@@ -3400,11 +3367,11 @@ impl InbuiltPlayerView {
         div()
             .id("ip-audio-popover")
             .absolute()
-            .bottom(px(metrics.s(102.)))
+            .bottom(px(metrics.d(200.)))
             .right(px(metrics.s(28.)))
             .w(px(metrics.s(352.)))
             .max_h(px(metrics.s(480.)))
-            .overflow_y_scroll()
+            .scroll_list()
             .p(px(16.))
             .rounded(radii::modal())
             .bg(gpui::rgba(0x131317F2))
@@ -3413,6 +3380,7 @@ impl InbuiltPlayerView {
             .shadow_2xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(key_nav::layer())
             .flex()
             .flex_col()
             .gap(px(14.))
@@ -3426,7 +3394,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .text_size(px(crate::ui::theme::ft(13.5)))
+                            .text_size(px(menu_ft(13.5)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::white())
                             .child(icon(IconName::Settings, 15., colors::white()))
@@ -3442,7 +3410,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.audio_menu_open = false;
                                 cx.notify();
                             }))
@@ -3455,7 +3423,7 @@ impl InbuiltPlayerView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(section_label(tr("PLAYBACK SPEED")))
+                    .child(section_label(tr("Playback speed")))
                     .child(
                         div()
                             .grid()
@@ -3474,26 +3442,26 @@ impl InbuiltPlayerView {
                                     .py(px(6.))
                                     .rounded(px(8.))
                                     .bg(if active {
-                                        colors::white()
+                                        colors::accent()
                                     } else {
                                         colors::pill_surface()
                                     })
                                     .border_1()
                                     .border_color(if active {
-                                        colors::white()
+                                        colors::accent()
                                     } else {
                                         colors::border_faint()
                                     })
                                     .text_center()
                                     .font_family(theme::FONT_MONO)
-                                    .text_size(px(crate::ui::theme::ft(11.)))
+                                    .text_size(px(menu_ft(11.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active {
                                         colors::black()
                                     } else {
                                         colors::text_secondary()
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         this.touch_activity();
                                         if let Some(sess) = this.session.as_ref() {
                                             sess.player.set_speed(spd);
@@ -3510,11 +3478,11 @@ impl InbuiltPlayerView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(section_label(tr("AUDIO TRACK")))
+                    .child(section_label(tr("Audio track")))
                     .when(audio_tracks.is_empty(), |col| {
                         col.child(
                             div()
-                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .text_size(px(menu_ft(12.)))
                                 .text_color(colors::text_muted())
                                 .child(tr("Default audio track")),
                         )
@@ -3544,7 +3512,7 @@ impl InbuiltPlayerView {
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
-                            .text_size(px(crate::ui::theme::ft(12.)))
+                            .text_size(px(menu_ft(12.)))
                             .font_weight(if active {
                                 gpui::FontWeight::BOLD
                             } else {
@@ -3555,7 +3523,7 @@ impl InbuiltPlayerView {
                             } else {
                                 colors::text_secondary()
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.touch_activity();
                                 if let Some(sess) = this.session.as_ref() {
                                     sess.player.set_audio_track(&tid);
@@ -3583,10 +3551,10 @@ impl InbuiltPlayerView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(crate::ui::theme::ft(12.)))
+                    .text_size(px(menu_ft(12.)))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colors::white())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.touch_activity();
                         this.audio_menu_open = false;
                         this.info_panel_open = true;
@@ -3647,7 +3615,7 @@ impl InbuiltPlayerView {
         div()
             .id("ip-episodes-drawer")
             .absolute()
-            .bottom(px(metrics.s(102.)))
+            .bottom(px(metrics.d(200.)))
             .left(px(metrics.s(28.)))
             .right(px(metrics.s(28.)))
             .p(px(metrics.s(16.)))
@@ -3658,6 +3626,7 @@ impl InbuiltPlayerView {
             .shadow_2xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(key_nav::layer())
             .flex()
             .flex_col()
             .gap(px(metrics.s(12.)))
@@ -3687,10 +3656,10 @@ impl InbuiltPlayerView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .text_size(px(crate::ui::theme::ft(13.)))
+                                    .text_size(px(menu_ft(13.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::white())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.touch_activity();
                                         this.season_dropdown_open = !this.season_dropdown_open;
                                         cx.notify();
@@ -3706,7 +3675,7 @@ impl InbuiltPlayerView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::ui::theme::ft(11.5)))
+                                    .text_size(px(menu_ft(11.5)))
                                     .text_color(colors::text_muted())
                                     .child(if self.episodes_loading {
                                         tr("Loading episodes...").to_string()
@@ -3726,7 +3695,7 @@ impl InbuiltPlayerView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.episodes_drawer_open = false;
                                 this.season_dropdown_open = false;
                                 cx.notify();
@@ -3773,14 +3742,14 @@ impl InbuiltPlayerView {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .text_size(px(crate::ui::theme::ft(12.)))
+                                            .text_size(px(menu_ft(12.)))
                                             .font_weight(if is_cur {
                                                 gpui::FontWeight::BOLD
                                             } else {
                                                 gpui::FontWeight::MEDIUM
                                             })
                                             .text_color(colors::white())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_press(cx.listener(move |this, _, _, cx| {
                                                 this.touch_activity();
                                                 this.load_drawer_season(sid.clone(), cx);
                                             }))
@@ -3821,7 +3790,7 @@ impl InbuiltPlayerView {
                             .items_center()
                             .justify_center()
                             .flex_shrink_0()
-                            .on_click(move |_, window, cx| {
+                            .on_press(move |_, window, cx| {
                                 transitions::animate_horizontal_scroll(
                                     "ip-ep-scroll",
                                     sh_prev.clone(),
@@ -3850,7 +3819,7 @@ impl InbuiltPlayerView {
                                     div()
                                         .py(px(36.))
                                         .px(px(16.))
-                                        .text_size(px(crate::ui::theme::ft(12.5)))
+                                        .text_size(px(menu_ft(12.5)))
                                         .text_color(colors::text_muted())
                                         .child(tr("No episodes found for this season.")),
                                 )
@@ -3900,7 +3869,7 @@ impl InbuiltPlayerView {
                                     .flex()
                                     .flex_col()
                                     .gap(px(metrics.s(7.)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                    .on_press(cx.listener(move |this, _, window, cx| {
                                         this.switch_to_episode(ep_switch.clone(), Some(window), cx);
                                     }))
                                     .child(
@@ -3935,7 +3904,7 @@ impl InbuiltPlayerView {
                                                     .py(px(2.5))
                                                     .rounded(px(5.))
                                                     .bg(if is_now {
-                                                        colors::white()
+                                                        colors::accent()
                                                     } else {
                                                         gpui::rgba(0x000000B8).into()
                                                     })
@@ -4004,7 +3973,7 @@ impl InbuiltPlayerView {
                             .items_center()
                             .justify_center()
                             .flex_shrink_0()
-                            .on_click(move |_, window, cx| {
+                            .on_press(move |_, window, cx| {
                                 transitions::animate_horizontal_scroll(
                                     "ip-ep-scroll",
                                     sh_next.clone(),
@@ -4023,224 +3992,6 @@ impl InbuiltPlayerView {
                 |el, delta| el.opacity(delta),
             )
     }
-}
-
-fn render_paused_showcase(
-    item: &MediaItem,
-    jelly_sess: Option<&crate::backend::models::JellyfinSession>,
-    metrics: &theme::DisplayMetrics,
-) -> impl IntoElement {
-    let is_episode = item
-        .media_type
-        .as_deref()
-        .map(|t| t.eq_ignore_ascii_case("Episode"))
-        .unwrap_or(false)
-        || (item.series_title.is_some() && item.episode_number.is_some());
-
-    let display_brand = if is_episode {
-        item.series_title
-            .clone()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| item.title.clone())
-    } else {
-        item.title.clone()
-    };
-
-    let candidate_logo = item
-        .logo_url
-        .clone()
-        .filter(|u| !u.is_empty())
-        .or_else(|| {
-            if is_episode {
-                let sid = item.series_id.as_deref()?;
-                let sess = jelly_sess?;
-                Some(build_image_url(
-                    &sess.server_url,
-                    sid,
-                    "Logo",
-                    None,
-                    Some(900),
-                    Some(92),
-                ))
-            } else {
-                None
-            }
-        });
-
-    let year_opt = if item.year > 0 {
-        Some(item.year.to_string())
-    } else {
-        item.premiere_date
-            .as_deref()
-            .and_then(|d| d.get(..4))
-            .map(|y| y.to_string())
-    };
-    let ep_tag = if is_episode {
-        Some(format!(
-            "S{} E{}",
-            item.season_number.unwrap_or(1),
-            item.episode_number.unwrap_or(1)
-        ))
-    } else if item.duration_minutes > 0 {
-        Some(format_runtime_hm(item.duration_minutes))
-    } else {
-        None
-    };
-    let official_badge = item
-        .official_rating
-        .clone()
-        .filter(|r| !r.trim().is_empty());
-    let overview = if item.overview.trim().is_empty() {
-        None
-    } else {
-        Some(truncate_text_at_word(&item.overview, 230))
-    };
-
-    let upper_brand = display_brand.to_uppercase();
-    let fb_max_w = metrics.s(620.);
-    let fb_text_sz = metrics.s(54.);
-    let fb_line_h = metrics.s(58.);
-    let brand_fallback = {
-        let txt = upper_brand.clone();
-        move || {
-            div()
-                .max_w(px(fb_max_w))
-                .text_size(px(fb_text_sz))
-                .line_height(px(fb_line_h))
-                .font_weight(gpui::FontWeight::BLACK)
-                .text_color(colors::white())
-                .child(txt.clone())
-                .into_any_element()
-        }
-    };
-
-    let logo_max_w = metrics.s(540.);
-    let logo_box_h = metrics.s(142.);
-    let logo_img_h = metrics.s(138.);
-
-    div()
-        .id("ip-pause-showcase")
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        // Left soft cinematic scrim for readability over paused frame
-        .bg(linear_gradient(
-            90.0,
-            linear_color_stop(gpui::rgba(0x000000D8), 0.0),
-            linear_color_stop(gpui::rgba(0x00000000), 0.65),
-        ))
-        .child(
-            div()
-                .pl(px(metrics.s(64.)))
-                .pr(px(metrics.s(32.)))
-                .max_w(px(metrics.s(720.)))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(metrics.s(14.)))
-                // Brand ClearLogo or Bold Display Title
-                .child(match candidate_logo {
-                    Some(logo_uri) => {
-                        let loading_fb = brand_fallback.clone();
-                        let err_fb = brand_fallback;
-                        div()
-                            .max_w(px(metrics.s(560.)))
-                            .h(px(logo_box_h))
-                            .flex()
-                            .items_end()
-                            .justify_start()
-                            .overflow_hidden()
-                            .child(
-                                img(SharedUri::from(logo_uri))
-                                    .id(SharedString::from(format!("ip-pause-logo-{}", item.id)))
-                                    .h(px(logo_img_h))
-                                    .max_w(px(logo_max_w))
-                                    .object_fit(ObjectFit::Contain)
-                                    .with_loading(loading_fb)
-                                    .with_fallback(err_fb),
-                            )
-                            .into_any_element()
-                    }
-                    None => brand_fallback(),
-                })
-                // Episode title (or secondary line)
-                .when(is_episode, |col| {
-                    col.child(
-                        div()
-                            .text_size(px(metrics.t(26.)))
-                            .line_height(px(metrics.lh(30.)))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::white())
-                            .child(item.title.clone()),
-                    )
-                })
-                // Metadata row (Year · ★ Rating · [OfficialRating] · S1 E8)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(metrics.s(10.)))
-                        .text_size(px(metrics.t(16.)))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(colors::text_secondary())
-                        .when_some(year_opt, |row, y| row.child(y))
-                        .when_some(item.community_rating, |row, score| {
-                            row.child("•").child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(metrics.s(5.)))
-                                    .text_color(colors::white())
-                                    .child(icon(
-                                        IconName::StarFilled,
-                                        metrics.s(15.),
-                                        colors::amber_light(),
-                                    ))
-                                    .child(format!("{:.1}", score)),
-                            )
-                        })
-                        .when_some(official_badge, |row, rating| {
-                            row.child(
-                                div()
-                                    .px(px(metrics.s(8.)))
-                                    .py(px(metrics.s(2.5)))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(colors::border_medium())
-                                    .text_size(px(metrics.t(13.5)))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(colors::white())
-                                    .child(rating),
-                            )
-                        })
-                        .when_some(ep_tag, |row, tag| {
-                            row.child("•").child(
-                                div()
-                                    .text_color(colors::text_secondary())
-                                    .child(tag),
-                            )
-                        }),
-                )
-                // Synopsis
-                .when_some(overview, |col, ov| {
-                    col.child(
-                        div()
-                            .pt(px(metrics.s(4.)))
-                            .max_w(px(metrics.s(640.)))
-                            .text_size(px(metrics.t(16.5)))
-                            .line_height(px(metrics.lh(24.)))
-                            .text_color(gpui::rgba(0xFFFFFFCC))
-                            .child(ov),
-                    )
-                }),
-        )
-        .with_animation(
-            "ip-pause-showcase-anim",
-            Animation::new(Duration::from_millis(320)).with_easing(gpui::ease_out_quint()),
-            |el, delta| el.opacity(delta),
-        )
 }
 
 fn render_stream_info_popover(
@@ -4407,7 +4158,7 @@ fn render_stream_info_popover(
                         .child(icon(IconName::Activity, 15., colors::white()))
                         .child(
                             div()
-                                .text_size(px(crate::ui::theme::ft(13.5)))
+                                .text_size(px(menu_ft(13.5)))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(colors::white())
                                 .child(tr("Playback & File Info")),
@@ -4427,7 +4178,7 @@ fn render_stream_info_popover(
                                 .border_1()
                                 .border_color(colors::emerald_border())
                                 .font_family(theme::FONT_MONO)
-                                .text_size(px(crate::ui::theme::ft(10.)))
+                                .text_size(px(menu_ft(10.)))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(colors::emerald_light())
                                 .child(s_info.stream_method_label.clone()),
@@ -4442,7 +4193,7 @@ fn render_stream_info_popover(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_press(cx.listener(|this, _, _, cx| {
                                     this.info_panel_open = false;
                                     cx.notify();
                                 }))
@@ -4461,22 +4212,22 @@ fn render_stream_info_popover(
                 .grid()
                 .grid_cols(2)
                 .gap(px(10.))
-                .child(info_cell(tr("PLAYBACK METHOD"), s_info.stream_method_label.clone()))
-                .child(info_cell(tr("ENDPOINT"), network_tag.to_string()))
-                .child(info_cell(tr("CONTAINER"), container))
-                .child(info_cell(tr("RESOLUTION"), resolution))
-                .child(info_cell(tr("VIDEO CODEC"), video_codec))
-                .child(info_cell(tr("FRAME RATE"), fps_str))
-                .child(info_cell(tr("COLOR & RANGE"), hdr_str))
-                .child(info_cell(tr("HW DECODER"), hwdec))
-                .child(info_cell(tr("AUDIO STREAM"), audio_detail))
-                .child(info_cell(tr("VIDEO BITRATE"), bitrate_str))
-                .child(info_cell(tr("CACHE AHEAD"), cache_ahead))
-                .child(info_cell(tr("BUFFER MEMORY"), cache_mem))
-                .child(info_cell(tr("FILE SIZE"), file_size_str))
-                .child(info_cell(tr("DROPPED FRAMES"), drops))
-                .child(info_cell(tr("RELEASE / AIRED"), premiere))
-                .child(info_cell(tr("ADDED TO SERVER"), date_added)),
+                .child(info_cell(tr("Playback method"), s_info.stream_method_label.clone()))
+                .child(info_cell(tr("Endpoint"), network_tag.to_string()))
+                .child(info_cell(tr("Container"), container))
+                .child(info_cell(tr("Resolution"), resolution))
+                .child(info_cell(tr("Video codec"), video_codec))
+                .child(info_cell(tr("Frame rate"), fps_str))
+                .child(info_cell(tr("Color & range"), hdr_str))
+                .child(info_cell(tr("HW decoder"), hwdec))
+                .child(info_cell(tr("Audio stream"), audio_detail))
+                .child(info_cell(tr("Video bitrate"), bitrate_str))
+                .child(info_cell(tr("Cache ahead"), cache_ahead))
+                .child(info_cell(tr("Buffer memory"), cache_mem))
+                .child(info_cell(tr("File size"), file_size_str))
+                .child(info_cell(tr("Dropped frames"), drops))
+                .child(info_cell(tr("Release / aired"), premiere))
+                .child(info_cell(tr("Added to server"), date_added)),
         )
         // Media File Path + Copy button
         .child(
@@ -4496,7 +4247,7 @@ fn render_stream_info_popover(
                         .flex_1()
                         .min_w_0()
                         .font_family(theme::FONT_MONO)
-                        .text_size(px(crate::ui::theme::ft(10.5)))
+                        .text_size(px(menu_ft(10.5)))
                         .text_color(colors::text_muted())
                         .truncate()
                         .child(ellipsis(file_path)),
@@ -4513,7 +4264,7 @@ fn render_stream_info_popover(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()));
                             this.app_state.update(cx, |s, cx| {
                                 s.show_toast(tr("Copied stream file path"), false, cx);
@@ -5159,7 +4910,7 @@ impl Render for InbuiltPipView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .text_size(px(crate::ui::theme::ft(12.)))
+                                .text_size(px(menu_ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::white())
                                 .child(spinner("pip-stream-spinner", 14., colors::white()))
@@ -5220,7 +4971,7 @@ impl Render for InbuiltPipView {
                                     div()
                                         .max_w(px(220.))
                                         .truncate()
-                                        .text_size(px(crate::ui::theme::ft(11.)))
+                                        .text_size(px(menu_ft(11.)))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(gpui::rgba(0xFFFFFFD8))
                                         .child(ellipsis(compact_title)),
@@ -5363,7 +5114,7 @@ impl Render for InbuiltPipView {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_press(cx.listener(|this, _, _, cx| {
                                                     if let Some(sess) = this.session.as_ref() {
                                                         sess.player.toggle_pause();
                                                     }
@@ -5458,7 +5209,7 @@ impl Render for InbuiltPipView {
                                 .child(
                                     div()
                                         .font_family(theme::FONT_MONO)
-                                        .text_size(px(crate::ui::theme::ft(10.5)))
+                                        .text_size(px(menu_ft(10.5)))
                                         .text_color(colors::text_secondary())
                                         .child(format!(
                                             "{} / {}",
@@ -5609,7 +5360,7 @@ fn open_pip_window(
         is_movable: true,
         is_resizable: true,
         is_minimizable: false,
-        app_id: Some("com.crustyfin.desktop".into()),
+        app_id: Some("io.github.murandido.autoflix".into()),
         window_decorations: crate::ui::widgets::window_frame::decorations_to_request(),
         ..Default::default()
     };
@@ -6127,6 +5878,55 @@ fn clear_message_later<V: 'static>(cx: &mut Context<V>) {
 }
 
 /// A player message, centred `top` pixels from the top.
+/// The label stuck over a paused film: its name, how much is left and when it would end.
+fn render_paused_label(
+    item: &MediaItem,
+    snap: &PlayerSnapshot,
+    t: f32,
+    arriving: bool,
+    metrics: &theme::DisplayMetrics,
+) -> Option<gpui::AnyElement> {
+    use super::label::{case_title, minutes_text};
+    let left = (snap.duration_secs - snap.position_secs).max(0.0) as i64;
+    let mut fields = Vec::new();
+    if snap.duration_secs > 0.1 {
+        fields.push((tr("Left"), minutes_text(((left + 30) / 60).max(1))));
+        fields.push((tr("Ends at"), theme::clock_in(left)));
+    }
+    if let (Some(season), Some(episode)) = (item.season_number, item.episode_number) {
+        fields.push((tr("Episode"), format!("{season}x{episode:02}")));
+    } else {
+        let subtitles = snap
+            .tracks
+            .iter()
+            .find(|t| t.track_type == "sub" && t.selected)
+            .filter(|_| snap.sub_visible)
+            .map(|t| match &t.lang {
+                Some(lang) => crate::backend::languages::language_name(lang),
+                None => tr("On").to_string(),
+            });
+        fields.push((tr("Subtitles"), subtitles.unwrap_or_else(|| tr("None").to_string())));
+    }
+    // Pressed on as it comes; it slides off as the film goes on.
+    let scale = if arriving { 1.0 + 0.22 * (1.0 - t) } else { 1.0 };
+    let (image, w, h) =
+        crate::ui::widgets::tape::paused_label(case_title(item), &fields, metrics, scale)?;
+    let (dx, dy) = if arriving {
+        (-w * (scale - 1.0) / 2.0, -h * (scale - 1.0) / 2.0)
+    } else {
+        (-metrics.d(60.) * (1.0 - t), -metrics.d(120.) * (1.0 - t))
+    };
+    Some(
+        div()
+            .absolute()
+            .left(px(metrics.d(80.) + dx))
+            .bottom(px(metrics.d(236.) + dy))
+            .opacity(t)
+            .child(image)
+            .into_any_element(),
+    )
+}
+
 fn player_message(text: SharedString, top: f32, text_size: f32) -> impl IntoElement {
     div()
         .absolute()
@@ -6171,28 +5971,12 @@ fn player_icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .on_hover(move |h, w, cx| {
+        .on_point(move |h, w, cx| {
             transitions::set_target(id, if *h { 1.0 } else { 0.0 }, 140, w, cx);
         })
-        .on_click(on_click)
-        .child(hover_pill_layer(
-            eff,
-            1.0,
-            radii::pill(),
-            lerp_hsla(
-                gpui::rgba(0xFFFFFF00).into(),
-                gpui::rgba(0xFFFFFF22).into(),
-                eff,
-            ),
-            lerp_hsla(
-                gpui::rgba(0xFFFFFF00).into(),
-                gpui::rgba(0xFFFFFF30).into(),
-                eff,
-            ),
-            colors::white(),
-            0.16,
-        ))
-        .child(icon(ic, icon_sz, color))
+        .on_press(on_click)
+        .child(hover_pill_layer(eff, 0.0, radii::pill(), theme::with_alpha(colors::accent(), eff)))
+        .child(icon(ic, icon_sz, lerp_hsla(color, colors::on_accent(), eff)))
 }
 
 /// Frees an image's texture once no window still has it to upload.
@@ -6225,18 +6009,10 @@ fn question_button(
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let t = transitions::is_hover_animated(id);
-    let (bg, border, fg) = if primary {
-        (
-            lerp_hsla(colors::white(), gpui::rgba(0xD9D9DEFF).into(), t),
-            lerp_hsla(colors::white(), gpui::rgba(0xD9D9DEFF).into(), t),
-            colors::black(),
-        )
+    let (bg, fg) = if primary {
+        (lerp_hsla(colors::accent(), colors::accent_hover(), t), colors::on_accent())
     } else {
-        (
-            lerp_hsla(gpui::rgba(0xFFFFFF00).into(), gpui::rgba(0xFFFFFF26).into(), t),
-            gpui::rgba(0xFFFFFF59).into(),
-            colors::white(),
-        )
+        (lerp_hsla(colors::pill_surface(), colors::pill_hover(), t), colors::white())
     };
     div()
         .id(id)
@@ -6250,11 +6026,11 @@ fn question_button(
         .text_size(px(metrics.t(13.5)))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(fg)
-        .on_hover(move |h, w, cx| {
+        .on_point(move |h, w, cx| {
             transitions::set_target(id, if *h { 1.0 } else { 0.0 }, 160, w, cx);
         })
-        .on_click(on_click)
-        .child(hover_pill_layer(t, 1.0, radii::pill(), bg, border, colors::white(), 0.14))
+        .on_press(on_click)
+        .child(hover_pill_layer(t, 1.0, radii::pill(), bg))
         .child(label)
 }
 
@@ -6317,7 +6093,7 @@ fn pip_pin_button(
         .flex()
         .items_center()
         .justify_center()
-        .on_click(on_click)
+        .on_press(on_click)
         .child(icon(
             if on_top {
                 IconName::Pin
@@ -6349,14 +6125,14 @@ fn pip_mini_button(
         .flex()
         .items_center()
         .justify_center()
-        .on_click(on_click)
+        .on_press(on_click)
         .child(icon(ic, icon_sz, colors::white()))
 }
 
 fn section_label(txt: &'static str) -> impl IntoElement {
     div()
         .font_family(theme::FONT_MONO)
-        .text_size(px(crate::ui::theme::ft(10.)))
+        .text_size(px(menu_ft(10.)))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(colors::text_muted())
         .child(txt)
@@ -6370,14 +6146,14 @@ fn info_cell(label: &'static str, value: String) -> impl IntoElement {
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(crate::ui::theme::ft(9.5)))
+                .text_size(px(menu_ft(9.5)))
                 .text_color(colors::text_muted())
                 .child(label),
         )
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(crate::ui::theme::ft(11.5)))
+                .text_size(px(menu_ft(11.5)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(colors::white())
                 .truncate()

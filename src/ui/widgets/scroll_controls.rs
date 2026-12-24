@@ -1,5 +1,6 @@
 use gpui::{CursorStyle, IntoElement, ScrollHandle, SharedString, div, prelude::*, px};
 
+use crate::ui::key_nav::KeyNav;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{colors, hover_pill_layer, lerp_hsla, radii};
 use crate::ui::transitions;
@@ -46,7 +47,7 @@ pub fn horizontal_scroll_arrows(
                 .relative()
                 .size(px(arrow_sz))
                 .opacity(if at_start { 0.45 } else { 1.0 })
-                .on_hover(move |hovered, window, cx| {
+                .on_point(move |hovered, window, cx| {
                     transitions::set_target(
                         &key_hover,
                         if *hovered { 1.0 } else { 0.0 },
@@ -58,7 +59,7 @@ pub fn horizontal_scroll_arrows(
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_click(move |_, window, cx| {
+                .on_press(move |_, window, cx| {
                     transitions::animate_horizontal_scroll(
                         anim_key_prev.as_ref(),
                         sh_prev.clone(),
@@ -68,15 +69,7 @@ pub fn horizontal_scroll_arrows(
                         cx,
                     );
                 })
-                .child(hover_pill_layer(
-                    eff_t,
-                    1.5 * ui_scale,
-                    radii::pill(),
-                    lerp_hsla(colors::pill_surface(), colors::pill_hover(), eff_t),
-                    lerp_hsla(colors::border_subtle(), colors::accent(), eff_t * 0.7),
-                    colors::hover_glow(),
-                    0.85,
-                ))
+                .child(hover_pill_layer(eff_t, 1.5 * ui_scale, radii::pill(), lerp_hsla(colors::pill_surface(), colors::pill_hover(), eff_t)))
                 .child(icon(
                     IconName::ChevronLeft,
                     arrow_icon_sz,
@@ -96,7 +89,7 @@ pub fn horizontal_scroll_arrows(
                 .relative()
                 .size(px(arrow_sz))
                 .opacity(if at_end { 0.45 } else { 1.0 })
-                .on_hover(move |hovered, window, cx| {
+                .on_point(move |hovered, window, cx| {
                     transitions::set_target(
                         &key_hover,
                         if *hovered { 1.0 } else { 0.0 },
@@ -108,7 +101,7 @@ pub fn horizontal_scroll_arrows(
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_click(move |_, window, cx| {
+                .on_press(move |_, window, cx| {
                     transitions::animate_horizontal_scroll(
                         anim_key_next.as_ref(),
                         sh_next.clone(),
@@ -118,15 +111,7 @@ pub fn horizontal_scroll_arrows(
                         cx,
                     );
                 })
-                .child(hover_pill_layer(
-                    eff_t,
-                    1.5 * ui_scale,
-                    radii::pill(),
-                    lerp_hsla(colors::pill_surface(), colors::pill_hover(), eff_t),
-                    lerp_hsla(colors::border_subtle(), colors::accent(), eff_t * 0.7),
-                    colors::hover_glow(),
-                    0.85,
-                ))
+                .child(hover_pill_layer(eff_t, 1.5 * ui_scale, radii::pill(), lerp_hsla(colors::pill_surface(), colors::pill_hover(), eff_t)))
                 .child(icon(
                     IconName::ChevronRight,
                     arrow_icon_sz,

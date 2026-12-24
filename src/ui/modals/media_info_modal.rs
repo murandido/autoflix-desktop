@@ -1,10 +1,12 @@
-use gpui::{AnimationExt, ClipboardItem, Context, CursorStyle, Entity, IntoElement, Window, div, prelude::*, px};
+use gpui::{AnimationExt, ClipboardItem, Context, CursorStyle, Entity, IntoElement, Window, div, prelude::*};
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::CrustyFinState;
-use crate::ui::icons::{IconName, icon, spinner};
+use super::{icon, px, spinner};
+use crate::ui::icons::IconName;
 use crate::ui::theme::{self, colors, format_bytes, format_kbps, radii};
 
 pub struct MediaInfoModal {
@@ -144,7 +146,7 @@ impl Render for MediaInfoModal {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.app_state.update(cx, |s, cx| {
                                             s.active_modal = None;
                                             cx.notify();
@@ -157,7 +159,7 @@ impl Render for MediaInfoModal {
                         div()
                             .id("mi-scroll")
                             .flex_1()
-                            .overflow_y_scroll()
+                            .scroll_list()
                             .p(px(24.))
                             .map(|body| {
                                 if self.loading {
@@ -246,7 +248,7 @@ impl Render for MediaInfoModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("FILE SPECIFICATIONS")),
+                                                    .child(tr("File specifications")),
                                             )
                                             .child(
                                                 div()
@@ -254,17 +256,17 @@ impl Render for MediaInfoModal {
                                                     .grid_cols(3)
                                                     .gap(px(12.))
                                                     .child(mi_cell(
-                                                        tr("CONTAINER"),
+                                                        tr("Container"),
                                                         src.and_then(|s| s.container.as_deref())
                                                             .unwrap_or("—")
                                                             .to_uppercase(),
                                                     ))
                                                     .child(mi_cell(
-                                                        tr("FILE SIZE"),
+                                                        tr("File size"),
                                                         format_bytes(src.and_then(|s| s.size)),
                                                     ))
                                                     .child(mi_cell(
-                                                        tr("OVERALL BITRATE"),
+                                                        tr("Overall bitrate"),
                                                         format_kbps(src.and_then(|s| s.bitrate)),
                                                     )),
                                             )
@@ -302,7 +304,7 @@ impl Render for MediaInfoModal {
                                                                 .flex()
                                                                 .items_center()
                                                                 .justify_center()
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                .on_press(cx.listener(move |this, _, _, cx| {
                                                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                                                         p_copy.clone(),
                                                                     ));
@@ -327,7 +329,7 @@ impl Render for MediaInfoModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(tr("VIDEO STREAMS")),
+                                                        .child(tr("Video streams")),
                                                 )
                                                 .children(videos.into_iter().map(|v| {
                                                     let dims = match (v.width, v.height) {
@@ -386,7 +388,7 @@ impl Render for MediaInfoModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(trf("AUDIO TRACKS ({})", &[&audios.len()])),
+                                                        .child(trf("Audio tracks ({})", &[&audios.len()])),
                                                 )
                                                 .child(
                                                     div()
@@ -443,7 +445,7 @@ impl Render for MediaInfoModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(trf("SUBTITLES ({})", &[&subs.len()])),
+                                                        .child(trf("Subtitles ({})", &[&subs.len()])),
                                                 )
                                                 .child(
                                                     div()
@@ -481,7 +483,7 @@ impl Render for MediaInfoModal {
                                                                         .child(format!(
                                                                             "{}{}",
                                                                             s.codec.to_uppercase(),
-                                                                            if s.is_forced.unwrap_or(false) { tr(" • FORCED") } else { "" }
+                                                                            if s.is_forced.unwrap_or(false) { tr(" • forced") } else { "" }
                                                                         )),
                                                                 )
                                                         })),

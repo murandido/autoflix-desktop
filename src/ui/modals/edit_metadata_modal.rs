@@ -1,10 +1,11 @@
 use std::time::Duration;
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use gpui::{
     Animation, AnimationExt, Context, CursorStyle, Entity, IntoElement, SharedString, Window, div,
-    prelude::*, px,
+    prelude::*, 
 };
 
 use crate::backend::metadata::{
@@ -13,7 +14,8 @@ use crate::backend::metadata::{
 };
 use crate::ui::app_state::{ActiveModal, CrustyFinState};
 use crate::ui::components::loading_skeleton::status_loading_pill;
-use crate::ui::icons::{IconName, icon};
+use super::{icon, px};
+use crate::ui::icons::IconName;
 use crate::ui::theme::{self, colors, radii};
 use crate::ui::widgets::cover_image::cover_img;
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
@@ -850,7 +852,7 @@ impl Render for EditMetadataModal {
                                             .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(colors::text_secondary())
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 let iid = this.item_id.clone();
                                                 let iname = this.item_name.clone();
                                                 let itype = Some(this.item_type.clone());
@@ -880,7 +882,7 @@ impl Render for EditMetadataModal {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.app_state.update(cx, |s, cx| {
                                                     s.active_modal = None;
                                                     cx.notify();
@@ -895,7 +897,7 @@ impl Render for EditMetadataModal {
                         div()
                             .id("em-scroll")
                             .flex_1()
-                            .overflow_y_scroll()
+                            .scroll_list()
                             .p(px(24.))
                             .map(|body| match self.tab {
                                 EditMetadataTab::Metadata => body.child(self.render_metadata_tab(cx)),
@@ -944,7 +946,7 @@ impl EditMetadataModal {
                 col.child(error_banner(&err))
             })
             // Primary Titles
-            .child(section_label(tr("GENERAL INFORMATION")))
+            .child(section_label(tr("General information")))
             .child(labeled_field(tr("Title / Name"), &self.name_input))
             .child(
                 div()
@@ -1000,7 +1002,7 @@ impl EditMetadataModal {
                     }),
             )
             // Release & Ratings
-            .child(section_label(tr("RELEASE & RATINGS")))
+            .child(section_label(tr("Release & ratings")))
             .child(
                 div()
                     .flex()
@@ -1012,7 +1014,7 @@ impl EditMetadataModal {
                     .child(div().w(px(110.)).child(labeled_field(tr("Critic %"), &self.critic_rating_input))),
             )
             // Classification
-            .child(section_label(tr("CLASSIFICATION & STUDIOS")))
+            .child(section_label(tr("Classification & studios")))
             .child(labeled_field(tr("Genres (comma separated)"), &self.genres_input))
             .child(
                 div()
@@ -1022,7 +1024,7 @@ impl EditMetadataModal {
                     .child(div().flex_1().child(labeled_field(tr("Studios (comma separated)"), &self.studios_input))),
             )
             // External Provider IDs
-            .child(section_label(tr("EXTERNAL PROVIDER IDS")))
+            .child(section_label(tr("External provider IDs")))
             .child(
                 div()
                     .flex()
@@ -1053,7 +1055,7 @@ impl EditMetadataModal {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.lock_data = !this.lock_data;
                         cx.notify();
                     }))
@@ -1108,7 +1110,7 @@ impl EditMetadataModal {
                             } else {
                                 colors::text_muted()
                             })
-                            .child(if lock { tr("LOCKED") } else { tr("UNLOCKED") }),
+                            .child(if lock { tr("Locked") } else { tr("Unlocked") }),
                     ),
             )
             .into_any_element()
@@ -1145,7 +1147,7 @@ impl EditMetadataModal {
                     .text_size(px(crate::ui::theme::ft(12.)))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colors::text_secondary())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.refresh_metadata_now(cx);
                     }))
                     .child(icon(IconName::RefreshCw, 13., colors::text_secondary()))
@@ -1177,7 +1179,7 @@ impl EditMetadataModal {
                     } else {
                         colors::on_accent()
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.save_metadata(cx);
                     }))
                     .child(icon(
@@ -1267,7 +1269,7 @@ impl EditMetadataModal {
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                     .text_color(colors::on_accent())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.run_identify_search(cx);
                                     }))
                                     .child(icon(IconName::Search, 13., colors::on_accent()))
@@ -1310,7 +1312,7 @@ impl EditMetadataModal {
                                     } else {
                                         colors::text_muted()
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.identify_replace_images = !this.identify_replace_images;
                                         cx.notify();
                                     }))
@@ -1368,7 +1370,7 @@ impl EditMetadataModal {
                     .flex_col()
                     .gap(px(10.))
                     .child(section_label(&trf(
-                        "MATCHES FOUND ({})",
+                        "Matches found ({})",
                         &[&self.search_results.len()],
                     )))
                     .children(self.search_results.iter().enumerate().map(|(idx, r)| {
@@ -1494,7 +1496,7 @@ impl EditMetadataModal {
                                             div()
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .line_height(px(crate::ui::theme::flh(17.)))
-                                                .max_h(px(34.))
+                                                .max_h(px(2. * crate::ui::theme::flh(17.)))
                                                 .overflow_hidden()
                                                 .text_color(colors::text_muted())
                                                 .child(truncate_text_at_word(&ov, 195)),
@@ -1524,7 +1526,7 @@ impl EditMetadataModal {
                                     } else {
                                         colors::on_accent()
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         this.apply_search_result(idx, cx);
                                     }))
                                     .child(icon(
@@ -1583,7 +1585,7 @@ fn tab_pill(
         } else {
             colors::text_muted()
         })
-        .on_click(on_click)
+        .on_press(on_click)
         .child(icon(
             ic,
             13.,

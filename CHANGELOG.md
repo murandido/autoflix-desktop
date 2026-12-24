@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to CrustyFin are documented in this file.
+Autoflix is based on [CrustyFin](https://github.com/denindavis01/CrustyFin) 0.9.7. The entries up to that version are CrustyFin's.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -8,14 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Autoflix identity**: a new name, icon, typefaces and a single dark look with amber. Home opens on a label with what you were watching, genres are strips of tape, and the cover in focus colours the background.
+- **Everything from the keyboard**: the arrows, Enter and Esc reach every page, dialog and player menu, and going back returns to where you were. In the player, `A` opens the audio menu.
+- **Import page**: add movies and episodes to the server from an HTTP link, with their progress.
+- **Label on pause**: the title, the time left and when it ends.
 - **Brazilian Portuguese**: **Settings → Home & Interface → Interface language** now offers Português (Brasil). In **Info on hover**, a Portuguese dub reads "Dublado" and the original language with Portuguese subtitles "Legendado"; times read in 24 hours.
+
+### Fixed
+- The app could crash when a video was closed with a key right as a new frame arrived.
+
+### Removed
+- Themes and the theme editor, the light mode, the app updater, and the grid of season posters.
 
 ### Changed
 - **Interface language on first start**: until a language is chosen in Settings, CrustyFin follows the system's on platforms that give it in the environment (`LC_ALL`, `LC_MESSAGES` or `LANG`), when it has that language. Otherwise it starts in English.
 - **More of the interface is translated**: server and connection errors, like and vote counts, dates, artwork types and the "Direct Play" label now follow the interface language, in French too.
-
-### Fixed
-- The app could crash when a video was closed with a key right as a new frame arrived.
 
 ## [0.9.7] - 2026-12-22
 

@@ -1,9 +1,10 @@
 #![allow(dead_code)]
 
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, Focusable, IntoElement, SharedString,
-    Subscription, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
+    Subscription, Window, div, prelude::*, 
 };
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
@@ -13,7 +14,8 @@ use crate::backend::{
     normalizer::{build_user_avatar_url, server_urls_equal},
 };
 use crate::ui::app_state::CrustyFinState;
-use crate::ui::icons::{IconName, app_logo, icon, spinner};
+use super::{icon, px, spinner};
+use crate::ui::icons::{IconName, app_logo};
 use crate::ui::theme::{self, colors, radii};
 use crate::ui::widgets::cover_image::circle_avatar_img;
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
@@ -51,6 +53,7 @@ pub struct StartupWizardModal {
     public_users: Vec<JellyfinPublicUser>,
     selected_user: Option<JellyfinPublicUser>,
     manual_mode: bool,
+    login_focused: bool,
     is_logging_in: bool,
     auth_error: Option<String>,
 
@@ -63,41 +66,41 @@ impl StartupWizardModal {
             TextInput::new(cx)
                 .with_placeholder("http://192.168.1.100:8096")
                 .monospace(true)
-                .text_size(px(crate::ui::theme::ft(13.)))
+                .text_size(gpui::px(crate::ui::theme::ft(17.)))
         });
         let remote_url_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder(tr("https://jellyfin.example.com (optional)"))
                 .monospace(true)
-                .text_size(px(crate::ui::theme::ft(13.)))
+                .text_size(gpui::px(crate::ui::theme::ft(17.)))
         });
         let name_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder(tr("Home Media Server (optional)"))
-                .text_size(px(crate::ui::theme::ft(13.)))
+                .text_size(gpui::px(crate::ui::theme::ft(17.)))
         });
         let manual_user_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder(tr("Username"))
-                .text_size(px(crate::ui::theme::ft(13.)))
+                .text_size(gpui::px(crate::ui::theme::ft(17.)))
         });
         let manual_pass_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder(tr("Password"))
                 .password(true)
-                .text_size(px(crate::ui::theme::ft(13.)))
+                .text_size(gpui::px(crate::ui::theme::ft(17.)))
         });
         let unlock_pass_input = cx.new(|cx| {
             TextInput::new(cx)
                 .with_placeholder(tr("Enter password..."))
                 .password(true)
                 .centered(true)
-                .text_size(px(crate::ui::theme::ft(14.)))
+                .text_size(gpui::px(crate::ui::theme::ft(18.)))
         });
 
         let sub1 = cx.subscribe(&url_input, |this, _, ev: &TextInputEvent, cx| {
             if matches!(ev, TextInputEvent::Submit(_)) {
-                this.test_and_continue(false, cx);
+                this.test_and_continue(true, cx);
             } else {
                 this.test_error = None;
                 this.test_ok = None;
@@ -106,7 +109,7 @@ impl StartupWizardModal {
         });
         let sub_remote = cx.subscribe(&remote_url_input, |this, _, ev: &TextInputEvent, cx| {
             if matches!(ev, TextInputEvent::Submit(_)) {
-                this.test_and_continue(false, cx);
+                this.test_and_continue(true, cx);
             } else {
                 this.test_error = None;
                 this.test_ok = None;
@@ -146,6 +149,7 @@ impl StartupWizardModal {
             public_users: Vec::new(),
             selected_user: None,
             manual_mode: false,
+            login_focused: false,
             is_logging_in: false,
             auth_error: None,
             ready_session: None,
@@ -366,7 +370,13 @@ impl StartupWizardModal {
 }
 
 impl Render for StartupWizardModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The sign-in form is ready to type in as soon as it shows.
+        let signing_in = self.step == WizardStep::Profile && (self.manual_mode || self.public_users.is_empty());
+        if signing_in && !self.login_focused {
+            self.manual_user_input.read(cx).focus(window);
+        }
+        self.login_focused = signing_in;
         super::modal_backdrop("wizard-overlay")
             .font_family(theme::interface_font())
             .items_center()
@@ -375,7 +385,7 @@ impl Render for StartupWizardModal {
                 div()
                     .id("wizard-panel")
                     .relative()
-                    .w(px(640.))
+                    .w(px(800.))
                     .max_w_full()
                     .max_h_full()
                     .flex()
@@ -386,29 +396,6 @@ impl Render for StartupWizardModal {
                     .border_color(colors::border_subtle())
                     .shadow_2xl()
                     .overflow_hidden()
-                    // Smooth corner ambient washes (no hard circle edges)
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(radii::wizard())
-                            .bg(linear_gradient(
-                                135.0,
-                                linear_color_stop(colors::with_alpha(colors::emerald(), 0.10), 0.0),
-                                linear_color_stop(colors::with_alpha(colors::emerald(), 0.0), 0.42),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(radii::wizard())
-                            .bg(linear_gradient(
-                                315.0,
-                                linear_color_stop(colors::with_alpha(colors::accent(), 0.08), 0.0),
-                                linear_color_stop(colors::with_alpha(colors::accent(), 0.0), 0.42),
-                            )),
-                    )
                     .child(
                         div()
                             .relative()
@@ -441,7 +428,7 @@ impl Render for StartupWizardModal {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .child(app_logo(38.)),
+                                                    .child(app_logo(super::sized(38.))),
                                             )
                                             .child(
                                                 div()
@@ -460,20 +447,6 @@ impl Render for StartupWizardModal {
                                                                     .text_color(colors::text_primary())
                                                                     .child(tr("Autoflix Setup")),
                                                             )
-                                                            .child(
-                                                                div()
-                                                                    .px(px(8.))
-                                                                    .py(px(1.5))
-                                                                    .rounded(radii::pill())
-                                                                    .bg(colors::emerald_tint())
-                                                                    .border_1()
-                                                                    .border_color(colors::emerald_border())
-                                                                    .font_family(theme::FONT_MONO)
-                                                                    .text_size(px(crate::ui::theme::ft(9.)))
-                                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(colors::emerald_light())
-                                                                    .child(tr("WIZARD")),
-                                                            ),
                                                     )
                                                     .child(
                                                         div()
@@ -501,7 +474,7 @@ impl Render for StartupWizardModal {
                                     .id("wiz-body-scroll")
                                     .flex_1()
                                     .min_h(px(0.))
-                                    .overflow_y_scroll()
+                                    .scroll_list()
                                     .child(match self.step {
                                         WizardStep::Server => self.render_step_server(cx).into_any_element(),
                                         WizardStep::Profile => self.render_step_profile(cx).into_any_element(),
@@ -564,7 +537,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::Wifi, 12., colors::emerald_light()))
-                            .child(tr("SERVER ADDRESS")),
+                            .child(tr("Server address")),
                     )
                     .child(
                         div()
@@ -601,7 +574,7 @@ impl StartupWizardModal {
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.test_and_continue(false, cx);
                                     }))
                                     .child(if self.is_testing {
@@ -625,7 +598,7 @@ impl StartupWizardModal {
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
                             .child(icon(IconName::ShieldCheck, 12., colors::emerald_light()))
-                            .child(tr("OTHER ADDRESS (OPTIONAL)")),
+                            .child(tr("Other address (optional)")),
                     )
                     .child(
                         div()
@@ -739,7 +712,7 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(11.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child(tr("NAME (OPTIONAL)")),
+                            .child(tr("Name (optional)")),
                     )
                     .child(
                         div()
@@ -754,8 +727,8 @@ impl StartupWizardModal {
                             .child(div().flex_1().h_full().flex().items_center().child(self.name_input.clone())),
                     ),
             )
-            // Quick Tips box
-            .child(
+            // Of no more use once the server has answered.
+            .children(self.test_ok.is_none().then(||
                 div()
                     .p(px(14.))
                     .rounded(radii::control())
@@ -774,8 +747,7 @@ impl StartupWizardModal {
                     )
                     .child(tip_row(tr("Running on same PC: use"), "http://localhost:8096"))
                     .child(tip_row(tr("Local Home Network: use your server IP, like"), "http://192.168.1.100:8096"))
-                    .child(tip_row(tr("Remote access: enter your full domain, like"), "https://jellyfin.example.com")),
-            )
+                    .child(tip_row(tr("Remote access: enter your full domain, like"), "https://jellyfin.example.com"))))
             // Continue CTA
             .child(
                 div()
@@ -802,7 +774,7 @@ impl StartupWizardModal {
                             .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                             .text_color(colors::on_accent())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 if this.test_ok.is_some() {
                                     this.step = WizardStep::Profile;
                                     if this.public_users.is_empty() {
@@ -814,9 +786,9 @@ impl StartupWizardModal {
                                 }
                             }))
                             .child(if self.is_testing {
-                                tr("CONNECTING...")
+                                tr("Connecting...")
                             } else {
-                                tr("CONTINUE TO PROFILES")
+                                tr("Continue to profiles")
                             })
                             .child(icon(IconName::ArrowRight, 14., colors::on_accent())),
                     ),
@@ -852,7 +824,7 @@ impl StartupWizardModal {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.step = WizardStep::Server;
                                         this.selected_user = None;
                                         this.manual_mode = false;
@@ -899,7 +871,7 @@ impl StartupWizardModal {
                                 .text_size(px(crate::ui::theme::ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(colors::text_secondary())
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_press(cx.listener(|this, _, _, cx| {
                                     this.manual_mode = !this.manual_mode;
                                     this.selected_user = None;
                                     this.auth_error = None;
@@ -987,7 +959,7 @@ impl StartupWizardModal {
                                             .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.submit_manual_login(cx);
                                             }))
                                             .child(icon(IconName::LogIn, 14., colors::on_accent()))
@@ -1083,7 +1055,7 @@ impl StartupWizardModal {
                                             .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(colors::text_secondary())
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.selected_user = None;
                                                 this.auth_error = None;
                                                 cx.notify();
@@ -1105,7 +1077,7 @@ impl StartupWizardModal {
                                             .text_size(px(crate::ui::theme::ft(13.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.submit_selected_user_login(cx);
                                             }))
                                             .child(if self.is_logging_in { tr("Unlocking...") } else { tr("Unlock Profile") }),
@@ -1145,7 +1117,7 @@ impl StartupWizardModal {
                                     .flex_col()
                                     .items_center()
                                     .gap(px(8.))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                    .on_press(cx.listener(move |this, _, window, cx| {
                                         if has_pw {
                                             this.selected_user = Some(u_click.clone());
                                             this.unlock_pass_input.update(cx, |i, cx| {
@@ -1235,18 +1207,6 @@ impl StartupWizardModal {
             .gap(px(18.))
             .child(
                 div()
-                    .size(px(64.))
-                    .rounded(radii::pill())
-                    .bg(colors::emerald_tint())
-                    .border_1()
-                    .border_color(colors::emerald_border())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(IconName::Sparkles, 28., colors::emerald_light())),
-            )
-            .child(
-                div()
                     .text_size(px(crate::ui::theme::ft(22.)))
                     .font_weight(gpui::FontWeight::BLACK)
                     .text_color(colors::text_primary())
@@ -1312,7 +1272,7 @@ impl StartupWizardModal {
                     .text_size(px(crate::ui::theme::ft(14.)))
                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                     .text_color(colors::on_accent())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.launch_crustyfin(cx);
                     }))
                     .child(icon(IconName::PlayFilled, 14., colors::on_accent()))

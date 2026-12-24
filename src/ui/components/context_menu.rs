@@ -3,6 +3,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::tr;
 use crate::backend::models::federated_source_labels;
 
@@ -36,9 +37,8 @@ pub fn render_context_menu(
     state: &CrustyFinState,
     entity: Entity<CrustyFinState>,
     ambient: Option<&AmbientPagePalette>,
-    window: &Window,
+    _window: &Window,
 ) -> impl IntoElement {
-    let vp = window.viewport_size();
     let item = menu.item.clone();
     let show_media_info = supports_media_info(item.media_type.as_deref());
     let can_open_series = item
@@ -58,11 +58,7 @@ pub fn render_context_menu(
     // A title on Continue Watching or Next Up can be taken off it from anywhere.
     let in_continue_watching = state.continue_watching_card(&item).is_some();
     let in_next_up = state.next_up_card(&item).is_some();
-    let menu_w = px(if in_continue_watching {
-        crate::ui::theme::ft(262.).max(224.)
-    } else {
-        224.
-    });
+    let menu_w = px(crate::ui::theme::ft(if in_continue_watching { 330. } else { 290. }));
     // Editing images/metadata, Identify and Refresh need an administrator; for other users the
     // server answers 403, so only offer them when the account isn't known to be a regular user.
     // With several servers, the server holding the item (or the version picked) decides.
@@ -82,22 +78,24 @@ pub fn render_context_menu(
                 .collect()
         })
         .unwrap_or_default();
+    let can_watch = item.media_type.as_deref().is_some_and(|kind| {
+        ["Movie", "Series", "Season", "Episode"].iter().any(|k| kind.eq_ignore_ascii_case(k))
+    });
+    let watched = item.state_for(admin_origin.as_deref(), &admin_id).played.unwrap_or(false);
     let rows = (can_open_series as u8)
+        + (can_watch as u8)
         + (in_continue_watching as u8)
         + (in_next_up as u8)
         + if show_admin { 4u8 } else { 0 }
         + (show_media_info as u8)
         + (!hide_copy_url as u8)
         + versions.len().min(20) as u8;
-    let menu_h = px(8. + f32::from(rows.max(1)) * 40. + if versions.is_empty() { 0. } else { 38. });
     let panel_bg = ambient
         .map(|a| a.popover_bg())
         .unwrap_or_else(colors::popover_bg);
     let panel_border = ambient
         .map(|a| a.popover_border())
         .unwrap_or_else(colors::border_medium);
-    let left = menu.position.x.min((vp.width - menu_w - px(12.)).max(px(12.)));
-    let top = menu.position.y.min((vp.height - menu_h - px(12.)).max(px(12.)));
     // The selected version's file (or the first version), on the server that holds it.
     let active_source_override = state
         .selected_media_for_details
@@ -138,6 +136,7 @@ pub fn render_context_menu(
         .occlude()
         .absolute()
         .inset_0()
+        .child(crate::ui::key_nav::layer())
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, {
             let st = entity.clone();
@@ -157,12 +156,10 @@ pub fn render_context_menu(
                 });
             }
         })
-        .child(
+        // Wherever it was asked for, all of it shows.
+        .child(gpui::anchored().position(menu.position).snap_to_window_with_margin(px(12.)).child(
             div()
                 .id("ctx-menu-panel")
-                .absolute()
-                .left(left)
-                .top(top)
                 .w(menu_w)
                 .p(px(6.))
                 .rounded(radii::control())
@@ -177,6 +174,7 @@ pub fn render_context_menu(
                 .gap(px(2.))
                 .when(!versions.is_empty(), |col| {
                     let has_more = can_open_series
+                        || can_watch
                         || in_continue_watching
                         || in_next_up
                         || show_admin
@@ -187,10 +185,10 @@ pub fn render_context_menu(
                             .px(px(10.))
                             .pt(px(6.))
                             .pb(px(2.))
-                            .text_size(px(crate::ui::theme::ft(10.)))
+                            .text_size(px(crate::ui::theme::ft(13.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_subtle())
-                            .child(tr("PLAY VERSION")),
+                            .child(tr("Play version")),
                     )
                     .children(versions.iter().enumerate().map(|(idx, (sid, label))| {
                         let st = entity.clone();
@@ -234,6 +232,21 @@ pub fn render_context_menu(
                             st.update(cx, |s, cx| {
                                 s.context_menu = None;
                                 s.open_series_of(&ep_c, cx);
+                            });
+                        },
+                    ))
+                })
+                .when(can_watch, |col| {
+                    let st = entity.clone();
+                    let item_c = item.clone();
+                    col.child(ctx_row(
+                        "ctx-watched",
+                        IconName::Check,
+                        if watched { tr("Mark as unwatched") } else { tr("Mark as watched") },
+                        move |cx| {
+                            st.update(cx, |s, cx| {
+                                s.context_menu = None;
+                                s.toggle_watched(item_c.clone(), cx);
                             });
                         },
                     ))
@@ -414,7 +427,7 @@ pub fn render_context_menu(
                         .with_easing(gpui::ease_out_quint()),
                     |el, delta| el.opacity(0.15 + delta * 0.85),
                 ),
-        )
+        ))
 }
 
 fn ctx_row(
@@ -460,47 +473,35 @@ fn ctx_row_inner(
         })
         .w_full()
         .px(px(10.))
-        .py(px(8.))
+        .py(px(11.))
         .flex()
         .items_center()
         .gap(px(10.))
-        .text_size(px(crate::ui::theme::ft(13.)))
+        .text_size(px(crate::ui::theme::ft(17.)))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(if disabled {
             colors::text_subtle()
         } else {
-            lerp_hsla(colors::text_secondary(), colors::text_primary(), row_t)
+            lerp_hsla(colors::text_primary(), colors::on_accent(), row_t)
         })
         .when(!disabled, |el| {
-            el.on_hover(move |hovered, window, cx| {
+            el.on_point(move |hovered, window, cx| {
                 transitions::set_target(&hover_key, if *hovered { 1.0 } else { 0.0 }, 160, window, cx);
             })
-            .on_click(move |ev, win, cx| on_click(ev, win, cx))
+            .on_press(move |ev, win, cx| on_click(ev, win, cx))
         })
-        .child(hover_pill_layer(
-            row_t,
-            1.0,
-            px(8.),
-            lerp_hsla(
-                gpui::rgba(0x00000000).into(),
-                colors::pill_hover(),
+        .child(hover_pill_layer(row_t, 0.0, radii::pill(), lerp_hsla(
+                crate::ui::theme::with_alpha(colors::accent(), 0.0),
+                colors::accent(),
                 row_t,
-            ),
-            lerp_hsla(
-                gpui::rgba(0x00000000).into(),
-                colors::border_subtle(),
-                row_t,
-            ),
-            colors::hover_glow(),
-            if disabled { 0.0 } else { 0.16 },
-        ))
+            )))
         .child(icon(
             ic,
-            14.,
+            22.,
             if disabled {
                 colors::text_subtle()
             } else {
-                lerp_hsla(colors::text_muted(), colors::text_primary(), row_t)
+                lerp_hsla(colors::text_secondary(), colors::on_accent(), row_t)
             },
         ))
         .child(div().flex_1().min_w_0().truncate().child(crate::ui::widgets::ellipsis_text::ellipsis(label)))

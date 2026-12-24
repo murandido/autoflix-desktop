@@ -1,259 +1,82 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="CrustyFin" width="96" />
+  <img src="assets/logo.svg" alt="Autoflix" width="96" />
 </p>
 
-# CrustyFin
+# Autoflix
 
-A lightweight, fast native Jellyfin desktop client built in Rust—designed to give you control over how your media plays without losing progression tracking.
+Uma locadora particular para o seu servidor Jellyfin: aplicativo de desktop nativo, em Rust, feito para
+ser usado do sofá com um teclado sem fio.
 
-![CrustyFin Home Spotlight (Grove Dark)](docs/screenshots/home-spotlight.png)
+![Início do Autoflix](docs/screenshots/inicio.png)
 
-## Philosophy
+## O que ele faz
 
-Most desktop media clients either wrap a heavy browser engine that wastes memory or lock you into an inflexible player with little control over playback. CrustyFin is built around three core principles:
+- **Início** com o que você estava assistindo, o que acabou de chegar e uma fileira por gênero.
+- **Filmes e Séries** com filtro por gênero, por não assistidos e por favoritos.
+- **Ficha** com sinopse, direção, versões, faixas de áudio e legendas, temporadas e episódios.
+- **Importar**: cola-se um link HTTP e o servidor baixa o filme ou episódio direto para a biblioteca
+  (precisa da `autoflix-api`, no repositório do servidor).
+- **Player próprio** (libmpv), com pular abertura, próximo episódio, picture-in-picture, legendas
+  ajustáveis e retomada de onde parou. Também abre em players externos: MPV, VLC, Celluloid e outros.
+- **Vários servidores** juntos em uma biblioteca só, música, TV ao vivo e pessoas do elenco.
+- Interface em português, inglês e francês.
 
-- **Lightweight & Fast**: Pure native desktop performance with GPU-accelerated rendering and zero webview overhead, keeping startup instant and memory usage lean even across massive Jellyfin libraries.
-- **Controller-Friendly**: Clean spatial layouts, high-contrast focus targets, and big-screen-friendly ergonomics designed to feel effortless whether you are at a desk or leaning back with a keyboard, remote, or controller.
-- **Your Player, Your Progress**: Intended for people who want real control over what plays their media—without giving up Jellyfin library sync and progression tracking. Enjoy a seamless inbuilt player with full watch-state and resume tracking, or launch media in your preferred external player of choice.
+| Filmes | Ficha |
+| :---: | :---: |
+| ![Filmes](docs/screenshots/filmes.png) | ![Ficha](docs/screenshots/ficha.png) |
 
-## Core Features
+## Teclado
 
-- **Inbuilt Player & External Player Choice**
-  - **Inbuilt Player**: Stream directly inside CrustyFin with hardware decoding (up to 4K `D3D11` on Windows; software `libmpv` up to 1080p on macOS/Linux), HDR tone mapping, a subtle pause showcase overlay, buffered cache progress and **seek-bar trickplay previews** (Jellyfin 10.9+), **Skip Intro / Credits / Recap** (manual or automatic with per-show rules and Undo), **Up Next** auto-play countdown, an interactive Episodes drawer, external subtitle loading (`.srt`, `.ass`, `.ssa`, `.vtt`, `.sup`), customizable subtitle appearance (positioned cleanly above the seek bar while controls show), a stream & file technical info inspector, display/system wake locks, and automatic Jellyfin progress and resume syncing.
-  - **External Player Support**: Switch anytime between **MPV**, **VLC**, **MPC-HC**, **PotPlayer**, **IINA**, **Celluloid**, **SMPlayer**, **QuickTime**, or a **custom player executable**, with live playback progress and completion syncing (`MPV` IPC, `VLC` HTTP, `MPC-HC` web UI, `PotPlayer` `WM_USER`, and Linux `MPRIS2`) plus managed MPV installation and updates right inside Settings.
-- **Live TV**: Dedicated **Live TV** channel grid with channel numbers, logos, `LIVE` badges, current programme metadata and progress bars, automatic guide refresh, and direct/HLS channel tuning with proper Jellyfin tuner release on stop.
-- **Picture-in-Picture Mode**: Pop video out from the inbuilt player (`P` or the player HUD button) into a floating mini window while browsing the rest of your library or working across other apps. Drag it from anywhere but its buttons and scrub bar. It opens where you last left it, at the size you left it. On Windows and macOS it keeps the video's shape as you resize it, and its pin button (or **Settings → Audio & Subtitles**) chooses whether it stays on top; on top on macOS, it follows you across Spaces and sits alongside fullscreen windows. Drags and edge-resizes on Linux/GNOME, includes hover playback controls (play/pause, ±10s skip, mute, scrub bar with cache progress, elapsed/total duration), continuous Jellyfin resume tracking, and one-click return via **Expand** or **Resume Full Player** in the top navigation bar.
-- **Smart Playback & Track Intelligence**: Configurable hardware video decoding (`NVDEC`, `D3D11VA`, `Vulkan`, `VideoToolbox`, or `Auto Safe`), tunable demuxer RAM cache sizes (`512` / `1024` / `2048 MB`), optional audio passthrough, and automatic language/track ranking for audio and subtitles.
-- **Unified Library, Multi-Server Failover & Quick Connect**: Link one saved profile per Jellyfin server into a **Unified Library** that combines tabs (same name, or every movie library in one tab and every show library in another) and merges matching titles across servers with selectable **Video Versions** or only the **best quality** copy, per-profile **Watched / Favorite** sync switches, dual LAN (`HTTP`) and remote (`HTTPS`) endpoint probing with automatic failover, passwordless **Quick Connect** sign-in, a **Profiles & Servers** management view, and global Quick Search (`Ctrl+K` / `Cmd+K`).
-- **Theming Engine & Ambient Personalization**: Supports **System**, **Light**, and **Dark** appearance modes, six curated presets (**CrustyFin**, **Fjord**, **Ocean**, **Grove**, **Ember**, **Obsidian**), custom hex theme cloning and editing, tunable contrast and glass opacity sliders, selectable interface fonts (**Outfit**, **System Sans**, **JetBrains Mono**), **Font Size Scaling** (`100%`–`140%`), and optional adaptive ambient page gradients sampled from each title's backdrop or album cover.
-- **Customizable Home & Responsive Catalogs**: Full-bleed hero spotlight blending into Continue Watching and Next Up (with **Remove** + Undo directly on cards), independent **Home hero** and **Details backdrop** height sliders, a **Home card size** slider (`50%`–`130%`), optional **Info on hover** for Home's cards (synopsis, and the languages: original, dub, subtitles or multi-language), customizable Home section ordering and visibility per profile, background poster prefetching, virtualized card grids for smooth scrolling on massive libraries, and flexible display scaling (`Auto`, `90%`–`130%`).
-- **Movies, TV Shows, YouTube & Playlists**: Responsive catalog grids with instant search, sorting dropdowns, genre filtering, hover actions, Season/Episode drilldowns, and a dedicated 16:9 YouTube Archive view.
-- **English, French & Brazilian Portuguese**: Menus, buttons and messages in English, Français or Português (Brasil) (**Settings → Home & Interface**), switched without a restart.
-- **Credits & Filmographies**: Details pages name the director, writers and cinematographer, with a **Cast** row of actors below. Click any of them for their page: photo, birth date, biography, and every movie and show they are in or worked on, across every server of the Unified Library.
-- **Dedicated Music Library**: Multi-tab Music browser supporting Albums, Suggestions, Album Artists, Artists, Playlists, Songs, Genres, and Collections with a persistent cross-app mini-player.
-- **Native Window Polish**: App-drawn title bar and resize borders on GNOME (Wayland), optional **Hide title bar while watching** setting on Windows, and full `Cmd+Q` / app menu quit handling on macOS.
-- **Metadata & Artwork Management**: Edit media metadata, run Jellyfin remote **Identify** lookups, and browse/apply high-resolution remote artwork directly inside the app.
-- **Built-in Engine & App Updates**: Check for, install, or update both the managed MPV playback engine and CrustyFin releases (including AppImage updates when running from an AppImage) straight from **Settings → MPV Engine & Hardware**.
+As setas andam pela tela, `Enter` abre, `Menu` mostra as opções do item e `Esc` ou `Backspace` volta.
 
-## Screenshots
-
-### Ambient Details, Inbuilt Playback & Music Mini-Player
-
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/title-details.png" alt="Title Details with Ambient Backdrop Inheritance" width="100%" />
-      <br />
-      <sub><strong>Ambient Details Page</strong> — backdrop-derived gradient, clearlogo, version &amp; track preferences</sub>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/inbuilt-player.png" alt="Inbuilt libmpv Player with Seek Cache and Picture-in-Picture Controls" width="100%" />
-      <br />
-      <sub><strong>Inbuilt Player</strong> — hardware decoding, cache seek preview, subtitles, audio/speed &amp; Picture-in-Picture HUD</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/screenshots/music-player.png" alt="Music Album View and Persistent Cross-App Mini-Player" width="100%" />
-      <br />
-      <sub><strong>Music Album &amp; Persistent Mini-Player</strong> — album-derived ambient background, full tracklist &amp; docked playback controls</sub>
-    </td>
-  </tr>
-</table>
-
-### Theming Engine (`Settings → Home & Interface`)
-
-Customize appearance mode (**System**, **Light**, **Dark**), switch between six built-in palettes, clone or create custom hex color themes live, and fine-tune contrast, glass opacity, backdrop color inheritance, and interface typography.
-
-<table>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/screenshots/theming-presets.png" alt="Settings Color Scheme and Built-in Theme Presets" width="100%" />
-      <br />
-      <sub><strong>Color Schemes &amp; Built-in Presets</strong> — System, Light &amp; Dark modes paired with CrustyFin, Fjord, Ocean, Grove, Ember &amp; Obsidian</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/theming-custom-editor.png" alt="Custom Hex Theme Creator in Settings" width="100%" />
-      <br />
-      <sub><strong>Custom Theme Creator</strong> — customize accent colors, surface tints &amp; hex values with live preview</sub>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/theming-controls.png" alt="Contrast, Glass Opacity, Ambient Backdrop Toggle &amp; Interface Fonts" width="100%" />
-      <br />
-      <sub><strong>Fine-Grained Controls</strong> — Contrast, Glass opacity, Backdrop inheritance toggle &amp; Outfit / System Sans / JetBrains Mono fonts</sub>
-    </td>
-  </tr>
-</table>
-
-### Theme Showcase
-
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/home-spotlight.png" alt="Grove Dark Theme on Home Spotlight" width="100%" />
-      <br />
-      <sub><strong>Grove (Dark)</strong> — Home Spotlight &amp; Continue Watching</sub>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/theme-ember.png" alt="Ember Dark Theme on TV Shows" width="100%" />
-      <br />
-      <sub><strong>Ember (Dark)</strong> — Shows catalog &amp; Next Up</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/theme-obsidian.png" alt="Obsidian Dark Theme on Music Library" width="100%" />
-      <br />
-      <sub><strong>Obsidian (Dark)</strong> — Dedicated Music Albums library</sub>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/theme-fjord-light.png" alt="Fjord Light Theme on Movies Catalog" width="100%" />
-      <br />
-      <sub><strong>Fjord (Light)</strong> — Crisp Light mode across Movies catalog</sub>
-    </td>
-  </tr>
-</table>
-
-## Upcoming Features
-
-- **Deeper Controller & External Tracking Support**: Full end-to-end gamepad navigation across every view and expanded progression tracking workflows across external player sessions.
-
-## Keyboard Shortcuts
-
-### App Navigation
-
-| Shortcut | Action |
+| Tecla | No aplicativo |
 | :--- | :--- |
-| `Ctrl+K` / `Cmd+K` | Quick Search |
-| `Ctrl+,` / `Cmd+,` | Open Settings |
-| `F5` or `Ctrl+R` / `Cmd+R` | Refresh Active View |
-| `Alt+Left` / `Backspace` / Mouse Back, or `Cmd+[` / `Option+Left` *(macOS)* | Navigate Back |
-| `Alt+Right` / Mouse Forward, or `Cmd+]` / `Option+Right` *(macOS)* | Navigate Forward |
-| `F11`, or `Ctrl+Cmd+F` *(macOS)* | Toggle Fullscreen |
-| `Esc` | Close Dialog (Settings, Search, …) / Menu / Details |
-| `Cmd+Q` | Quit CrustyFin *(macOS)* |
+| `Ctrl+K` | Buscar |
+| `Ctrl+,` | Configurações |
+| `F5` ou `Ctrl+R` | Atualizar a página |
+| `Alt+←` / `Alt+→` | Voltar / avançar |
+| `F11` | Tela cheia |
 
-### Inbuilt Player
-
-| Shortcut | Action |
+| Tecla | No player |
 | :--- | :--- |
-| `Space` / `K` | Play / Pause |
-| `J` / `L` or `Left` / `Right` | Back / Forward 10s (`Shift` for 30s) |
-| `Up` / `Down` | Volume Up / Down |
-| Scroll over the video (mouse wheel or two fingers) | Volume Up / Down |
-| `M` | Mute / Unmute |
-| `V` | Subtitles On / Off |
-| `0`–`9` | Jump to 0%–90% of the Video |
-| `,` / `.` | Step One Frame Back / Forward (Pauses) |
-| `<` / `>` (`Shift+,` / `Shift+.`) | Slower / Faster (0.75×–2×) |
-| `E` | Toggle Episodes Drawer |
-| `C` | Toggle Subtitles Menu |
-| `I` | Toggle Stream & File Technical Info |
-| `S` | Skip Active Intro / Credits / Recap |
-| `N` | Play Next Episode |
-| `P` | Enter Picture-in-Picture |
-| `F` / `F11` | Toggle Fullscreen |
-| `Esc` | Close Menu / Exit Fullscreen / Close Player |
+| `Espaço` ou `K` | Pausar e continuar |
+| `←` / `→` ou `J` / `L` | 10 s para trás / para a frente (30 s com `Shift`) |
+| `↑` / `↓` | Volume |
+| `M` / `V` | Silenciar / ligar e desligar legendas |
+| `C` / `A` / `E` | Menu de legendas / de áudio e velocidade / de episódios |
+| `S` / `N` | Pular abertura ou créditos / próximo episódio |
+| `0` a `9` | Ir para 0% a 90% do vídeo |
+| `,` / `.` | Um quadro para trás / para a frente |
+| `<` / `>` | Mais devagar / mais rápido |
+| `I` / `P` / `F` | Informações técnicas / picture-in-picture / tela cheia |
+| `Esc` | Fechar o menu ou o player |
 
-The playback keys work without bringing up the player's controls; moving the pointer brings them back.
+Com um menu do player aberto, as setas e o `Enter` valem para ele.
 
-In picture-in-picture, the playback keys (`Space`/`K`, `J`/`L`, the arrows, `M`, `V`, `0`–`9`, `,` `.` `<` `>`) work the same, scrolling over it changes the volume, and `F` or `Esc` returns to the full player.
+## Compilar
 
-### Media Keys and System Media Controls
+É preciso ter o [Rust](https://rustup.rs/) estável e, para reproduzir vídeo, o `mpv` com a `libmpv`.
 
-CrustyFin shows what is playing in the player, picture-in-picture or the music player, with its title, artwork and position, in the system's media controls:
-
-- **Windows**: the media panel in the volume flyout and on the lock screen.
-- **macOS**: Now Playing in Control Center and on the lock screen, AirPods and other headphones.
-- **Linux**: GNOME's and KDE Plasma's media controls, through MPRIS. `playerctl` works too.
-
-The play/pause, next and previous keys on keyboards and headsets control it, as do remotes such as KDE Connect on a phone. Next plays the next episode or track; Previous goes back to the start (for music, to the track before when near the start already); Stop closes the player or picture-in-picture, or stops the music. Dragging the position seeks. On Linux, the volume can be set from the media controls too, and clicking CrustyFin there brings its window to the front.
-
-## Development Setup
-
-### Prerequisites
-
-- [Rust](https://rustup.rs/) (stable toolchain)
-- **macOS builds**: **Xcode** installed (required for native macOS builds)
-- **Linux builds**: `pkg-config`, `libssl-dev`, `libasound2-dev`, `libclang-dev`, `libfontconfig-dev`, `libfreetype-dev`, `libvulkan-dev`, `libwayland-dev`, `libx11-dev`, `libx11-xcb-dev`, `libxcb1-dev`, `libxcb-render0-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`
-- **Playback Engine**:
-  - **Windows / macOS**: Inbuilt `libmpv` and external MPV CLI can be installed and updated directly from **Settings → MPV Engine & Hardware**, or via a system [MPV](https://mpv.io/) install (`C:\Program Files\MPV Player\mpv.exe` on Windows, `brew install mpv`, MacPorts' `sudo port install mpv` or `/Applications/mpv.app` on macOS). mpv's own macOS builds need macOS 15 or later, so on macOS 12–14 Settings can't install the external MPV; install it with MacPorts instead.
-  - **The Windows zip** includes `libmpv` (mpv's official LGPL build), so music and the inbuilt player work straight away. The standalone `CrustyFin.exe` doesn't; install the engine from Settings.
-  - **macOS releases** include `libmpv` (mpv 0.36, from [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build), LGPL), so music and the inbuilt player work without Homebrew. When Homebrew's `mpv` is installed, CrustyFin uses its newer `libmpv` instead. The external MPV player bundled with them needs macOS 15 or later; on macOS 12–14, CrustyFin uses an mpv you install yourself instead, for example with MacPorts (`sudo port install mpv`).
-  - **Linux**: Requires `glibc 2.39+` (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch/CachyOS) and system `mpv` / `libmpv2` (e.g., `sudo apt install mpv libmpv2` on Debian/Ubuntu, `sudo dnf install mpv mpv-libs` on Fedora, `sudo pacman -S mpv` on Arch/CachyOS).
-    - Download either `CrustyFin-x86_64.AppImage` (`chmod +x CrustyFin-x86_64.AppImage && ./CrustyFin-x86_64.AppImage`) or `CrustyFin-linux-x86_64.tar.gz`, which includes `./install.sh` (`./install.sh --uninstall` to remove) to register the binary, icon, and `.desktop` entry for app menus and docks.
-    - **WSLg note**: Under WSL2/WSLg, unset `WAYLAND_DISPLAY` (`env -u WAYLAND_DISPLAY ./crustyfin`) so GPUI uses XWayland instead of WSLg Weston's `xdg_wm_base` v1.
-
-### Run Tests & Development Build
+No Fedora: `sudo dnf install mpv mpv-libs`. No Debian ou Ubuntu: `sudo apt install mpv libmpv2`.
+As bibliotecas de desenvolvimento necessárias no Linux estão em
+[`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 ```bash
 cargo test
-cargo run
+cargo build --release   # target/release/autoflix
 ```
 
-### Build Production Binary
+O dia a dia é no Linux. Windows e macOS vêm do projeto de origem e não foram testados com esta identidade.
 
-#### Windows (`x86_64`)
+## Dados
 
-```bash
-cargo build --release
-```
+Contas e preferências ficam em `~/.local/share/Autoflix` no Linux, `%LOCALAPPDATA%\Autoflix` no Windows e
+`~/Library/Application Support/Autoflix` no macOS.
 
-The compiled binary is written to `target/release/crustyfin.exe`.
+As regras visuais estão em [`DESIGN.md`](DESIGN.md).
 
-#### Linux (`x86_64`)
+## Origem e licença
 
-```bash
-cargo build --release
-```
-
-The compiled binary is written to `target/release/crustyfin`.
-
-#### macOS (Apple Silicon / Intel / Universal)
-
-```bash
-# Native host architecture
-cargo build --release
-
-# Or build a Universal Binary (Apple Silicon + Intel)
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo build --release --target aarch64-apple-darwin
-cargo build --release --target x86_64-apple-darwin
-lipo -create \
-  target/aarch64-apple-darwin/release/crustyfin \
-  target/x86_64-apple-darwin/release/crustyfin \
-  -output crustyfin
-```
-
-The native release binary is written to `target/release/crustyfin`.
-
-> **macOS Gatekeeper Note:** macOS `.app` builds from CI are ad-hoc signed, not notarized, so macOS blocks the first launch. On macOS 15 and later, try to open the app once, then choose **Open Anyway** in **System Settings → Privacy & Security**. On macOS 12–14, use **Right-Click → Open**. Or clear the quarantine flag first with `xattr -cr /Applications/CrustyFin.app`.
-
-### Automated CI & Releases
-
-[`.github/workflows/release.yml`](.github/workflows/release.yml) runs tests and builds release artifacts on pushes to `main` or manual **workflow_dispatch**:
-- **Windows (`x86_64`)**: `CrustyFin-windows-x86_64.zip` *(with bundled MPV and `libmpv`)* and standalone `CrustyFin.exe`
-- **macOS (`arm64` & `x86_64`)**: `CrustyFin-macos-arm64.dmg` / `.app.zip` and `CrustyFin-macos-x64.dmg` / `.app.zip` *(each with bundled `mpv.app` and `libmpv`)*
-- **Linux (`x86_64`)**: `CrustyFin-x86_64.AppImage` and `CrustyFin-linux-x86_64.tar.gz` *(both require system `mpv` / `libmpv2` and `glibc 2.39+`; the tarball includes `install.sh` for `.desktop` and dock integration)*
-
-Pushing a version tag (e.g. `git tag v0.10.0 && git push origin v0.10.0`) automatically publishes a GitHub Release with all Windows, macOS, and Linux downloads attached.
-
-## App Data Location
-
-- **Windows**: `%LOCALAPPDATA%\CrustyFin`
-- **macOS**: `~/Library/Application Support/CrustyFin`
-- **Linux / Unix**: `$XDG_DATA_HOME/CrustyFin` (or `~/.local/share/CrustyFin`)
-
-## Contributing & Bug Reports
-
-CrustyFin is under active development, with ongoing work focused on playback reliability, customizability, and controller ergonomics.
-
-Contributions, bug reports, UX feedback, and feature ideas are welcome:
-- **Found a bug or rough edge?** Open an issue on GitHub with your OS, player mode (`Inbuilt` or external), and steps to reproduce.
-- **Want to contribute?** Fork the repository, create a branch from `main`, verify with `cargo test`, and submit a pull request.
-
-## License
-
-Licensed under the [MIT License](LICENSE).
+O Autoflix é baseado no [CrustyFin](https://github.com/denindavis01/CrustyFin), de denindavis01, sob a
+[licença MIT](LICENSE), que também vale aqui. É um cliente para servidores Jellyfin, sem ligação com o
+projeto Jellyfin.

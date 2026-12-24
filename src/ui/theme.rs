@@ -2,22 +2,13 @@
 
 use crate::i18n::{tr, trf};
 use chrono::{DateTime, Local};
-use gpui::{BoxShadow, Div, Hsla, Pixels, RenderImage, Styled, div, point, px, rgb, rgba};
+use gpui::{Div, Hsla, Pixels, RenderImage, Styled, div, px, rgb};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
-
-use crate::backend::models::{
-    ColorSchemeMode, ThemePreferences, ThemePresetDef, built_in_theme_presets,
-};
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedTheme {
-    pub is_light: bool,
-    pub contrast_pct: u8,
-    pub glass_opacity_pct: u8,
-    pub interface_font: &'static str,
-
     pub canvas: Hsla,
     pub surface: Hsla,
     pub surface_recessed: Hsla,
@@ -53,7 +44,6 @@ pub struct ResolvedTheme {
     pub accent: Hsla,
     pub accent_hover: Hsla,
     pub on_accent: Hsla,
-    pub hover_glow: Hsla,
     pub accent_tint: Hsla,
     pub accent_border: Hsla,
 
@@ -77,343 +67,80 @@ pub struct ResolvedTheme {
     pub rose_border: Hsla,
 }
 
-fn mix_rgb_u32(a: u32, b: u32, t: f32) -> u32 {
-    let t = t.clamp(0.0, 1.0);
-    let ar = ((a >> 16) & 0xFF) as f32;
-    let ag = ((a >> 8) & 0xFF) as f32;
-    let ab = (a & 0xFF) as f32;
-    let br = ((b >> 16) & 0xFF) as f32;
-    let bg = ((b >> 8) & 0xFF) as f32;
-    let bb = (b & 0xFF) as f32;
-    let rr = (ar + (br - ar) * t).round().clamp(0.0, 255.0) as u32;
-    let rg = (ag + (bg - ag) * t).round().clamp(0.0, 255.0) as u32;
-    let rb = (ab + (bb - ab) * t).round().clamp(0.0, 255.0) as u32;
-    (rr << 16) | (rg << 8) | rb
-}
-
 fn rgb_with_alpha(hex: u32, alpha: f32) -> Hsla {
     let mut c: Hsla = rgb(hex).into();
     c.a = alpha.clamp(0.0, 1.0);
     c
 }
 
-fn relative_luminance_u32(hex: u32) -> f32 {
-    let r = ((hex >> 16) & 0xFF) as f32 / 255.0;
-    let g = ((hex >> 8) & 0xFF) as f32 / 255.0;
-    let b = (hex & 0xFF) as f32 / 255.0;
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-pub fn scale_glass_alpha(base_at_default_85: f32, glass_pct: u8) -> f32 {
-    let g = (glass_pct as f32 / 100.0).clamp(0.35, 1.0);
-    if (g - 0.85).abs() <= 0.002 {
-        return base_at_default_85.clamp(0.0, 1.0);
-    }
-    if g < 0.85 {
-        let u = ((g - 0.35) / 0.50).clamp(0.0, 1.0);
-        let floor_a = (base_at_default_85 * 0.42).max(0.14);
-        (floor_a + (base_at_default_85 - floor_a) * u).clamp(0.0, 1.0)
-    } else {
-        let u = ((g - 0.85) / 0.15).clamp(0.0, 1.0);
-        (base_at_default_85 + (1.0 - base_at_default_85) * u).clamp(0.0, 1.0)
-    }
-}
-
-fn resolve_preset_colors(
-    prefs: &ThemePreferences,
-    is_light: bool,
-) -> (u32, u32, u32, u32, bool) {
-    if let Some(custom) = prefs.custom_themes.iter().find(|c| c.id == prefs.theme_id) {
-        let t = (custom.tint_strength as f32 / 100.0).clamp(0.0, 0.60);
-        if is_light {
-            let lt = (t * 0.60).clamp(0.0, 0.35);
-            let canvas = mix_rgb_u32(0xF4F4F6, custom.tint_rgb, lt);
-            let surface = mix_rgb_u32(0xFFFFFF, custom.tint_rgb, lt * 0.45);
-            let recessed = mix_rgb_u32(0xECECEF, custom.tint_rgb, lt * 0.85);
-            return (canvas, surface, recessed, custom.accent_rgb, false);
-        } else {
-            let canvas = mix_rgb_u32(0x0D0D0F, custom.tint_rgb, t * 0.85);
-            let surface = mix_rgb_u32(0x17171A, custom.tint_rgb, t);
-            let recessed = mix_rgb_u32(0x121215, custom.tint_rgb, t * 0.90);
-            return (canvas, surface, recessed, custom.accent_rgb, false);
-        }
-    }
-
-    let preset: &ThemePresetDef = built_in_theme_presets()
-        .iter()
-        .find(|p| p.id == prefs.theme_id)
-        .unwrap_or(&built_in_theme_presets()[0]);
-
-    if is_light {
-        (
-            preset.light_canvas_rgb,
-            preset.light_surface_rgb,
-            preset.light_recessed_rgb,
-            preset.light_accent_rgb,
-            preset.is_monochrome_default,
-        )
-    } else {
-        (
-            preset.dark_canvas_rgb,
-            preset.dark_surface_rgb,
-            preset.dark_recessed_rgb,
-            preset.dark_accent_rgb,
-            preset.is_monochrome_default,
-        )
-    }
-}
-
 impl ResolvedTheme {
-    pub fn default_dark() -> Self {
-        Self::from_prefs(&ThemePreferences::default(), false)
-    }
-
-    pub fn from_prefs(prefs: &ThemePreferences, system_is_light: bool) -> Self {
-        let norm = prefs.normalized();
-        let is_light = match norm.color_scheme {
-            ColorSchemeMode::System => system_is_light,
-            ColorSchemeMode::Light => true,
-            ColorSchemeMode::Dark => false,
-        };
-        let (canvas_hex, surface_hex, recessed_hex, accent_hex, is_mono_default) =
-            resolve_preset_colors(&norm, is_light);
-
-        let contrast_f = (norm.contrast_pct as f32 / 100.0).clamp(0.50, 1.25);
-        let glass_pct = norm.glass_opacity_pct;
-
-        let exact_default_dark =
-            !is_light && is_mono_default && norm.contrast_pct == 100 && norm.glass_opacity_pct == 85;
-
-        if exact_default_dark {
-            return Self {
-                is_light: false,
-                contrast_pct: 100,
-                glass_opacity_pct: 85,
-                interface_font: norm.interface_font.font_family(),
-                canvas: rgb(0x0D0D0F).into(),
-                surface: rgb(0x17171A).into(),
-                surface_recessed: rgb(0x121215).into(),
-                surface_alt: rgb(0x141417).into(),
-                search_input_bg: rgb(0x121214).into(),
-                footer_hint_bg: rgb(0x101012).into(),
-                details_card_bg: rgba(0x141416D9).into(),
-                cast_card_bg: rgb(0x141417).into(),
-                nav_pill_bg: rgba(0x0F0F13CC).into(),
-                nav_header_bg: rgba(0x0D0D0F66).into(),
-                nav_scrolled: rgba(0x0D0D0FEC).into(),
-                popover_bg: rgb_with_alpha(0x16161B, 0.96),
-                overlay_backdrop: rgba(0x000000DB).into(),
-                overlay_heavy: rgba(0x000000E6).into(),
-                card_placeholder: rgb(0x18181D).into(),
-                badge_surface: rgb(0x1E2028).into(),
-
-                text_primary: rgb(0xFFFFFF).into(),
-                text_secondary: rgba(0xFFFFFFBD).into(),
-                text_muted: rgba(0xFFFFFF85).into(),
-                text_subtle: rgba(0xFFFFFF5C).into(),
-                text_faint: rgba(0xFFFFFF38).into(),
-
-                border_subtle: rgba(0xFFFFFF1A).into(),
-                border_faint: rgba(0xFFFFFF12).into(),
-                border_medium: rgba(0xFFFFFF29).into(),
-                border_strong: rgba(0xFFFFFF40).into(),
-
-                pill_surface: rgba(0xFFFFFF0D).into(),
-                pill_hover: rgba(0xFFFFFF1A).into(),
-                input_selection: rgba(0xFFFFFF38).into(),
-
-                accent: rgb(0xFFFFFF).into(),
-                accent_hover: rgb(0xF6F6FB).into(),
-                on_accent: rgb(0x000000).into(),
-                hover_glow: rgb(0xFFFFFF).into(),
-                accent_tint: rgba(0xFFFFFF1A).into(),
-                accent_border: rgba(0xFFFFFF40).into(),
-
-                emerald: rgb(0x10B981).into(),
-                emerald_light: rgb(0x34D399).into(),
-                emerald_tint: rgba(0x10B9811F).into(),
-                emerald_border: rgba(0x10B9814D).into(),
-                red: rgb(0xEF4444).into(),
-                red_light: rgb(0xF87171).into(),
-                red_tint: rgba(0xEF44441F).into(),
-                red_border: rgba(0xEF44444D).into(),
-                amber: rgb(0xF59E0B).into(),
-                amber_light: rgb(0xFBBF24).into(),
-                amber_tint: rgba(0xF59E0B1F).into(),
-                amber_border: rgba(0xF59E0B4D).into(),
-                blue_light: rgb(0x60A5FA).into(),
-                blue_tint: rgba(0x3B82F61F).into(),
-                blue_border: rgba(0x3B82F64D).into(),
-                rose: rgb(0xF43F5E).into(),
-                rose_tint: rgba(0xF43F5E24).into(),
-                rose_border: rgba(0xF43F5E59).into(),
-            };
-        }
-
-        let ink_rgb: u32 = if is_light { 0x111216 } else { 0xFFFFFF };
-        let scale_a = |base: f32, max_a: f32| -> f32 { (base * contrast_f).clamp(0.03, max_a) };
-
-        let (surface_alt_hex, search_hex, footer_hex, placeholder_hex, popover_hex, badge_hex) =
-            if is_light {
-                (
-                    mix_rgb_u32(surface_hex, recessed_hex, 0.45),
-                    mix_rgb_u32(surface_hex, recessed_hex, 0.55),
-                    mix_rgb_u32(recessed_hex, canvas_hex, 0.50),
-                    mix_rgb_u32(recessed_hex, 0xDCE0E8, 0.35),
-                    surface_hex,
-                    mix_rgb_u32(recessed_hex, 0xD4D7E0, 0.28),
-                )
-            } else {
-                (
-                    mix_rgb_u32(surface_hex, recessed_hex, 0.60),
-                    mix_rgb_u32(recessed_hex, canvas_hex, 0.25),
-                    mix_rgb_u32(canvas_hex, recessed_hex, 0.40),
-                    mix_rgb_u32(surface_hex, 0xFFFFFF, 0.025),
-                    mix_rgb_u32(surface_hex, canvas_hex, 0.15),
-                    mix_rgb_u32(surface_hex, 0x262936, 0.28),
-                )
-            };
-
-        let on_accent_hex = if relative_luminance_u32(accent_hex) > 0.52 {
-            0x0B0C10
-        } else {
-            0xFFFFFF
-        };
-        let accent_hover_hex = if relative_luminance_u32(accent_hex) > 0.52 {
-            mix_rgb_u32(accent_hex, 0x000000, 0.08)
-        } else {
-            mix_rgb_u32(accent_hex, 0xFFFFFF, 0.14)
-        };
-
-        let backdrop_a = scale_glass_alpha(if is_light { 0.58 } else { 0.859 }, glass_pct);
-        let heavy_a = scale_glass_alpha(if is_light { 0.72 } else { 0.902 }, glass_pct);
-        let details_a = scale_glass_alpha(if is_light { 0.88 } else { 0.85 }, glass_pct);
-        let nav_pill_a = scale_glass_alpha(if is_light { 0.84 } else { 0.80 }, glass_pct);
-        let nav_hdr_a = scale_glass_alpha(if is_light { 0.72 } else { 0.40 }, glass_pct);
-        let nav_scroll_a = scale_glass_alpha(if is_light { 0.90 } else { 0.925 }, glass_pct);
-        let pop_a = scale_glass_alpha(0.96, glass_pct);
-
-        let (text_sec_a, text_mut_a, text_sub_a, text_fnt_a) = if is_light {
-            (0.80, 0.62, 0.46, 0.28)
-        } else {
-            (0.741, 0.522, 0.361, 0.220)
-        };
-        let (b_faint_a, b_subtle_a, b_med_a, b_strong_a, pill_s_a, pill_h_a) = if is_light {
-            (0.08, 0.12, 0.19, 0.30, 0.055, 0.105)
-        } else {
-            (0.071, 0.102, 0.161, 0.251, 0.051, 0.102)
-        };
-
-        let (em_light, red_l, amb_l, blue_l) = if is_light {
-            (0x059669, 0xDC2626, 0xB45309, 0x2563EB)
-        } else {
-            (0x34D399, 0xF87171, 0xFBBF24, 0x60A5FA)
-        };
-
+    /// The one look Autoflix has. DESIGN.md says what each colour is for.
+    pub fn autoflix() -> Self {
         Self {
-            is_light,
-            contrast_pct: norm.contrast_pct,
-            glass_opacity_pct: glass_pct,
-            interface_font: norm.interface_font.font_family(),
-            canvas: rgb(canvas_hex).into(),
-            surface: rgb(surface_hex).into(),
-            surface_recessed: rgb(recessed_hex).into(),
-            surface_alt: rgb(surface_alt_hex).into(),
-            search_input_bg: rgb(search_hex).into(),
-            footer_hint_bg: rgb(footer_hex).into(),
-            details_card_bg: rgb_with_alpha(
-                if is_light { surface_hex } else { surface_alt_hex },
-                details_a,
-            ),
-            cast_card_bg: rgb(surface_alt_hex).into(),
-            nav_pill_bg: rgb_with_alpha(
-                if is_light { surface_hex } else { recessed_hex },
-                nav_pill_a,
-            ),
-            nav_header_bg: rgb_with_alpha(canvas_hex, nav_hdr_a),
-            nav_scrolled: rgb_with_alpha(if is_light { surface_hex } else { canvas_hex }, nav_scroll_a),
-            popover_bg: rgb_with_alpha(popover_hex, pop_a),
-            overlay_backdrop: rgb_with_alpha(0x06070A, backdrop_a),
-            overlay_heavy: rgb_with_alpha(0x06070A, heavy_a),
-            card_placeholder: rgb(placeholder_hex).into(),
-            badge_surface: rgb(badge_hex).into(),
-
-            text_primary: rgb(ink_rgb).into(),
-            text_secondary: rgb_with_alpha(ink_rgb, scale_a(text_sec_a, 0.96)),
-            text_muted: rgb_with_alpha(ink_rgb, scale_a(text_mut_a, 0.88)),
-            text_subtle: rgb_with_alpha(ink_rgb, scale_a(text_sub_a, 0.72)),
-            text_faint: rgb_with_alpha(ink_rgb, scale_a(text_fnt_a, 0.50)),
-
-            border_subtle: rgb_with_alpha(ink_rgb, scale_a(b_subtle_a, 0.34)),
-            border_faint: rgb_with_alpha(ink_rgb, scale_a(b_faint_a, 0.24)),
-            border_medium: rgb_with_alpha(ink_rgb, scale_a(b_med_a, 0.45)),
-            border_strong: rgb_with_alpha(ink_rgb, scale_a(b_strong_a, 0.62)),
-
-            pill_surface: rgb_with_alpha(ink_rgb, scale_a(pill_s_a, 0.16)),
-            pill_hover: rgb_with_alpha(ink_rgb, scale_a(pill_h_a, 0.24)),
-            input_selection: if is_mono_default {
-                rgb_with_alpha(ink_rgb, 0.22)
-            } else {
-                rgb_with_alpha(accent_hex, 0.32)
-            },
-
-            accent: rgb(accent_hex).into(),
-            accent_hover: rgb(accent_hover_hex).into(),
-            on_accent: rgb(on_accent_hex).into(),
-            hover_glow: if is_light && is_mono_default {
-                rgb(0x18181D).into()
-            } else {
-                rgb(accent_hex).into()
-            },
-            accent_tint: rgb_with_alpha(accent_hex, 0.16),
-            accent_border: rgb_with_alpha(accent_hex, 0.42),
-
-            emerald: rgb(0x10B981).into(),
-            emerald_light: rgb(em_light).into(),
-            emerald_tint: rgba(if is_light { 0x10B98126 } else { 0x10B9811F }).into(),
-            emerald_border: rgba(if is_light { 0x05966959 } else { 0x10B9814D }).into(),
-            red: rgb(0xEF4444).into(),
-            red_light: rgb(red_l).into(),
-            red_tint: rgba(if is_light { 0xEF444424 } else { 0xEF44441F }).into(),
-            red_border: rgba(if is_light { 0xDC262655 } else { 0xEF44444D }).into(),
-            amber: rgb(0xF59E0B).into(),
-            amber_light: rgb(amb_l).into(),
-            amber_tint: rgba(if is_light { 0xF59E0B24 } else { 0xF59E0B1F }).into(),
-            amber_border: rgba(if is_light { 0xB4530955 } else { 0xF59E0B4D }).into(),
-            blue_light: rgb(blue_l).into(),
-            blue_tint: rgba(if is_light { 0x3B82F624 } else { 0x3B82F61F }).into(),
-            blue_border: rgba(if is_light { 0x2563EB55 } else { 0x3B82F64D }).into(),
-            rose: rgb(0xF43F5E).into(),
-            rose_tint: rgba(if is_light { 0xF43F5E2A } else { 0xF43F5E24 }).into(),
-            rose_border: rgba(if is_light { 0xE11D4859 } else { 0xF43F5E59 }).into(),
+            canvas: rgb(0x0F0F10).into(),
+            surface: rgb(0x1B1B1D).into(),
+            surface_recessed: rgb(0x141415).into(),
+            surface_alt: rgb(0x171719).into(),
+            search_input_bg: rgb(0x141415).into(),
+            footer_hint_bg: rgb(0x141415).into(),
+            details_card_bg: rgb(0x1B1B1D).into(),
+            cast_card_bg: rgb(0x1B1B1D).into(),
+            nav_pill_bg: rgb(0x242427).into(),
+            nav_header_bg: rgb_with_alpha(0x0F0F10, 0.40),
+            nav_scrolled: rgb_with_alpha(0x0F0F10, 0.95),
+            popover_bg: rgb(0x1E1E21).into(),
+            overlay_backdrop: rgb_with_alpha(0x000000, 0.84),
+            overlay_heavy: rgb_with_alpha(0x000000, 0.90),
+            card_placeholder: rgb(0x1E1E21).into(),
+            badge_surface: rgb(0x242427).into(),
+            text_primary: rgb(0xF4F4F2).into(),
+            text_secondary: rgb(0xC2C2BF).into(),
+            text_muted: rgb(0xA9A9A6).into(),
+            text_subtle: rgb(0x90908D).into(),
+            text_faint: rgb(0x7F7F7C).into(),
+            border_subtle: rgb_with_alpha(0xFFFFFF, 0.12),
+            border_faint: rgb_with_alpha(0xFFFFFF, 0.08),
+            border_medium: rgb_with_alpha(0xFFFFFF, 0.18),
+            border_strong: rgb_with_alpha(0xFFFFFF, 0.32),
+            pill_surface: rgb_with_alpha(0xFFFFFF, 0.09),
+            // What the pointer or the keyboard is on in a dialog: amber, dark enough for white text.
+            pill_hover: rgb(0x7A5500).into(),
+            input_selection: rgb_with_alpha(0xFFB000, 0.35),
+            accent: rgb(0xFFB000).into(),
+            accent_hover: rgb(0xFFC23D).into(),
+            on_accent: rgb(0x111111).into(),
+            accent_tint: rgb_with_alpha(0xFFB000, 0.16),
+            accent_border: rgb_with_alpha(0xFFB000, 0.50),
+            emerald: rgb(0xFFB000).into(),
+            emerald_light: rgb(0xFFB000).into(),
+            emerald_tint: rgb_with_alpha(0xFFB000, 0.14),
+            emerald_border: rgb_with_alpha(0xFFB000, 0.35),
+            red: rgb(0xE2735F).into(),
+            red_light: rgb(0xF09483).into(),
+            red_tint: rgb_with_alpha(0xE2735F, 0.14),
+            red_border: rgb_with_alpha(0xE2735F, 0.40),
+            amber: rgb(0xFFB000).into(),
+            amber_light: rgb(0xFFC23D).into(),
+            amber_tint: rgb_with_alpha(0xFFB000, 0.14),
+            amber_border: rgb_with_alpha(0xFFB000, 0.40),
+            blue_light: rgb(0x8FC4E6).into(),
+            blue_tint: rgb_with_alpha(0x6FB1DC, 0.14),
+            blue_border: rgb_with_alpha(0x6FB1DC, 0.35),
+            rose: rgb(0xE79BBD).into(),
+            rose_tint: rgb_with_alpha(0xE79BBD, 0.14),
+            rose_border: rgb_with_alpha(0xE79BBD, 0.40),
         }
     }
 }
 
-static ACTIVE_THEME: LazyLock<RwLock<ResolvedTheme>> =
-    LazyLock::new(|| RwLock::new(ResolvedTheme::default_dark()));
+static ACTIVE_THEME: LazyLock<ResolvedTheme> = LazyLock::new(ResolvedTheme::autoflix);
 
-pub fn active_theme() -> ResolvedTheme {
-    ACTIVE_THEME
-        .read()
-        .map(|g| *g)
-        .unwrap_or_else(|_| ResolvedTheme::default_dark())
-}
-
-pub fn apply_theme_preferences(prefs: &ThemePreferences, system_is_light: bool) -> ResolvedTheme {
-    let resolved = ResolvedTheme::from_prefs(prefs, system_is_light);
-    if let Ok(mut w) = ACTIVE_THEME.write() {
-        *w = resolved;
-    }
-    resolved
-}
-
-pub fn is_light_mode() -> bool {
-    active_theme().is_light
+pub fn active_theme() -> &'static ResolvedTheme {
+    &ACTIVE_THEME
 }
 
 pub fn interface_font() -> &'static str {
-    active_theme().interface_font
+    FONT_SANS
 }
 
 static ACTIVE_FONT_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
@@ -431,14 +158,17 @@ pub fn active_font_scale() -> f32 {
     f32::from_bits(ACTIVE_FONT_SCALE_BITS.load(Ordering::Relaxed))
 }
 
+/// The dialogs were drawn for a desk; this is what makes them readable from a sofa.
+const FROM_AFAR: f32 = 1.3;
+
 /// Scales a base font pixel size using the independent font-scale preference.
 pub fn ft(base_px: f32) -> f32 {
-    (base_px * active_font_scale()).round()
+    (base_px * FROM_AFAR * active_font_scale()).round()
 }
 
 /// Scales a base line height using the independent font-scale preference.
 pub fn flh(base_lh: f32) -> f32 {
-    (base_lh * active_font_scale()).round()
+    (base_lh * FROM_AFAR * active_font_scale()).round()
 }
 
 pub mod colors {
@@ -531,10 +261,6 @@ pub mod colors {
 
     pub fn on_accent() -> Hsla {
         active_theme().on_accent
-    }
-
-    pub fn hover_glow() -> Hsla {
-        active_theme().hover_glow
     }
 
     pub fn accent_tint() -> Hsla {
@@ -663,12 +389,7 @@ pub mod colors {
     }
 
     pub fn media_scrim(alpha: f32) -> Hsla {
-        let base = if active_theme().is_light {
-            rgb(0x0D0D0F).into()
-        } else {
-            active_theme().canvas
-        };
-        with_alpha(base, alpha)
+        with_alpha(active_theme().canvas, alpha)
     }
 
     pub fn emerald_tint() -> Hsla {
@@ -715,30 +436,35 @@ pub mod colors {
 pub mod radii {
     use super::*;
     pub fn wizard() -> Pixels {
-        px(28.)
+        px(4.)
     }
     pub fn details_card() -> Pixels {
-        px(22.)
+        px(4.)
     }
     pub fn media_card() -> Pixels {
-        px(20.)
+        px(3.)
     }
     pub fn modal() -> Pixels {
-        px(16.)
+        px(4.)
     }
     pub fn control() -> Pixels {
-        px(12.)
+        px(3.)
     }
     pub fn small() -> Pixels {
-        px(8.)
+        px(3.)
     }
     pub fn pill() -> Pixels {
-        px(9999.)
+        px(3.)
     }
 }
 
-pub const FONT_SANS: &str = "Outfit";
-pub const FONT_MONO: &str = "JetBrains Mono";
+pub const FONT_SANS: &str = "Archivo";
+/// Figures and technical text: the same family, so nothing in the interface looks like code.
+pub const FONT_MONO: &str = FONT_SANS;
+/// Printed titles, wider than the text.
+pub const FONT_TITLE: &str = "Archivo Titulo";
+/// What someone would have written by hand: genre tapes and the label's values.
+pub const FONT_MARKER: &str = "Permanent Marker";
 
 pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t.clamp(0.0, 1.0)
@@ -791,11 +517,7 @@ impl AmbientPagePalette {
         let th = active_theme();
         Self {
             hero_base: th.canvas,
-            page_mid: if th.is_light {
-                th.canvas
-            } else {
-                rgb(0x0B0B0D).into()
-            },
+            page_mid: th.canvas,
             page_deep: th.canvas,
             card_bg: th.details_card_bg,
             card_placeholder: th.card_placeholder,
@@ -804,61 +526,14 @@ impl AmbientPagePalette {
         }
     }
 
-    /// Adapts an extracted backdrop ambient palette to match the user's current
-    /// Dark/Light scheme and glass opacity setting.
+    /// The extracted palette as pages use it, with its translucent parts.
     pub fn adapt_to_active_theme(&self) -> Self {
         if !self.is_tinted {
             return Self::neutral();
         }
-        let th = active_theme();
-        let g = th.glass_opacity_pct;
-        if th.is_light {
-            let h = self.hero_base.h;
-            let s = (self.hero_base.s * 0.55).clamp(0.10, 0.28);
-            return Self {
-                hero_base: Hsla {
-                    h,
-                    s,
-                    l: 0.91,
-                    a: 1.0,
-                },
-                page_mid: Hsla {
-                    h,
-                    s: (s * 0.72).clamp(0.06, 0.22),
-                    l: 0.945,
-                    a: 1.0,
-                },
-                page_deep: Hsla {
-                    h,
-                    s: (s * 0.55).clamp(0.05, 0.16),
-                    l: 0.965,
-                    a: 1.0,
-                },
-                card_bg: Hsla {
-                    h,
-                    s: (s * 0.65).clamp(0.06, 0.20),
-                    l: 0.985,
-                    a: scale_glass_alpha(0.86, g),
-                },
-                card_placeholder: Hsla {
-                    h,
-                    s: (s * 0.60).clamp(0.05, 0.18),
-                    l: 0.90,
-                    a: 1.0,
-                },
-                nav_scrolled: Hsla {
-                    h,
-                    s: (s * 0.62).clamp(0.06, 0.20),
-                    l: 0.965,
-                    a: scale_glass_alpha(0.92, g),
-                },
-                is_tinted: true,
-            };
-        }
-
         Self {
-            card_bg: with_alpha(self.card_bg, scale_glass_alpha(0.74, g)),
-            nav_scrolled: with_alpha(self.nav_scrolled, scale_glass_alpha(0.93, g)),
+            card_bg: with_alpha(self.card_bg, 0.74),
+            nav_scrolled: with_alpha(self.nav_scrolled, 0.93),
             ..*self
         }
     }
@@ -891,13 +566,8 @@ impl AmbientPagePalette {
         }
         let adapted = self.adapt_to_active_theme();
         let mut c = lerp_hsla(adapted.hero_base, adapted.card_bg, 0.70);
-        if th.is_light {
-            c.l = (c.l + 0.015).clamp(0.92, 0.99);
-            c.a = scale_glass_alpha(0.96, th.glass_opacity_pct);
-        } else {
-            c.l = (c.l + 0.024).clamp(0.11, 0.21);
-            c.a = scale_glass_alpha(0.96, th.glass_opacity_pct);
-        }
+        c.l = (c.l + 0.024).clamp(0.11, 0.21);
+        c.a = 0.96;
         c
     }
 
@@ -908,13 +578,8 @@ impl AmbientPagePalette {
             return th.border_strong;
         }
         let adapted = self.adapt_to_active_theme();
-        let target_ink = if th.is_light {
-            rgb(0x111216).into()
-        } else {
-            colors::white()
-        };
-        let mut b = lerp_hsla(adapted.card_placeholder, target_ink, 0.20);
-        b.a = if th.is_light { 0.26 } else { 0.42 };
+        let mut b = lerp_hsla(adapted.card_placeholder, colors::white(), 0.20);
+        b.a = 0.42;
         b
     }
 }
@@ -1141,59 +806,21 @@ pub fn extract_ambient_palette_from_bgra(
     }
 }
 
-/// Builds a layered outer luminous glow shadow scaled smoothly by `t` (`0.0..=1.0`).
-pub fn hover_glow(color: Hsla, t: f32, intensity: f32) -> Vec<BoxShadow> {
-    let t = t.clamp(0.0, 1.0);
-    if t <= 0.01 {
-        return Vec::new();
-    }
-    let mut outer = color;
-    outer.a = (0.14 * intensity * t).clamp(0.0, 0.45);
-    let mut inner = color;
-    inner.a = (0.24 * intensity * t).clamp(0.0, 0.55);
-    vec![
-        BoxShadow {
-            color: outer,
-            offset: point(px(0.), px(2.0 * t)),
-            blur_radius: px(16.0 * t),
-            spread_radius: px(1.5 * t),
-        },
-        BoxShadow {
-            color: inner,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(6.0 * t),
-            spread_radius: px(0.5 * t),
-        },
-    ]
-}
-
-/// Floating background + border + glow layer placed inside a fixed-size `relative()` button
-/// so hover expansion never alters layout box bounds or shifts neighboring elements.
-pub fn hover_pill_layer(
-    hover_t: f32,
-    grow_px: f32,
-    radius: Pixels,
-    bg: Hsla,
-    border: Hsla,
-    glow_color: Hsla,
-    glow_intensity: f32,
-) -> Div {
+/// A button's background: solid, square-cornered and a little larger under the pointer. It sits
+/// inside a fixed-size `relative()` button, so growing never shifts the elements around it.
+pub fn hover_pill_layer(hover_t: f32, grow_px: f32, radius: Pixels, bg: Hsla) -> Div {
     let grow = lerp_f32(0.0, grow_px, hover_t);
     div()
         .absolute()
-        .top(px(-grow))
-        .bottom(px(-grow))
-        .left(px(-grow))
-        .right(px(-grow))
+        .inset(px(-grow))
         .rounded(radius)
         .bg(bg)
-        .border_1()
-        .border_color(border)
-        .shadow(hover_glow(glow_color, hover_t, glow_intensity))
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct DisplayMetrics {
+    /// Window pixels per pixel of the design, which is drawn at 1920 by 1080 (see DESIGN.md).
+    pub d: f32,
     pub vw: f32,
     pub vh: f32,
     pub scale: f32,
@@ -1223,6 +850,34 @@ pub struct DisplayMetrics {
 }
 
 impl DisplayMetrics {
+    /// `px` of the 1920 by 1080 design, on this window.
+    pub fn d(&self, px: f32) -> f32 {
+        (px * self.d).round()
+    }
+
+    /// Metrics for the page beside the side bar, and the bar's width.
+    pub fn for_page(
+        vw: f32,
+        vh: f32,
+        home_prefs: &crate::backend::models::UserHomePreferences,
+    ) -> (Self, f32) {
+        let whole = Self::compute_for(vw, vh, home_prefs);
+        let rail = whole.d(crate::ui::components::side_bar::CLOSED);
+        (Self { d: whole.d, ..Self::compute_for(vw - rail, vh, home_prefs) }, rail)
+    }
+
+    /// The same, with controls and text `by` times as large.
+    pub fn larger(&self, by: f32) -> Self {
+        Self {
+            scale: self.scale * by,
+            text_scale: self.text_scale * by,
+            section_title_px: self.section_title_px * by,
+            card_title_px: self.card_title_px * by,
+            card_sub_px: self.card_sub_px * by,
+            ..self.clone()
+        }
+    }
+
     pub fn s(&self, base_px: f32) -> f32 {
         (base_px * self.scale).round()
     }
@@ -1242,6 +897,10 @@ impl DisplayMetrics {
     ) -> Self {
         let norm = home_prefs.normalized();
         let scale = norm.ui_scale.factor(vw).clamp(0.80, 1.45);
+        // The design fits the window whichever side is tighter; the size setting is on top.
+        let chosen = norm.ui_scale.factor(vw)
+            / crate::backend::models::UiScaleMode::Auto.factor(vw);
+        let d = ((vw / 1920.0).min(vh / 1080.0) * chosen).clamp(0.5, 2.6);
         let font_scale = norm.font_scale.factor().clamp(0.80, 1.50);
         let text_scale = (scale * font_scale).clamp(0.80, 1.75);
         let home_hero_factor = (norm.home_hero_height_pct as f32) / 100.0;
@@ -1251,7 +910,7 @@ impl DisplayMetrics {
         let section_gap = (28.0 * scale).round();
         // An app-drawn title bar sits on the top nav's background, so the nav grows by its height.
         let nav_height =
-            (68.0 * scale).round() + crate::ui::widgets::window_frame::title_bar_height();
+            (20.0 * scale).round() + crate::ui::widgets::window_frame::title_bar_height();
         let nav_pill_h = (34.0 * scale).round();
 
         // Hero banner fills most of the viewport while keeping the first slider peeking clearly
@@ -1303,6 +962,7 @@ impl DisplayMetrics {
         let wide_card_h = (wide_col_w * (9.0 / 16.0)).round();
 
         Self {
+            d,
             vw,
             vh,
             scale,
@@ -1367,9 +1027,20 @@ pub fn format_end_time(remaining_seconds: i64) -> String {
     end.format(tr("Ends at %-I:%M %P")).to_string()
 }
 
+/// The time of day `seconds` from now: "22h05", or "10:05 pm" in English.
+pub fn clock_in(seconds: i64) -> String {
+    let at = Local::now() + chrono::Duration::seconds(seconds);
+    at.format(tr("%-I:%M %P")).to_string()
+}
+
 pub fn format_ticks_hms(ticks: i64) -> String {
     let total_secs = (ticks / 10_000_000).max(0);
     format_duration_colon(total_secs)
+}
+
+/// A number written the way the interface's language writes decimals.
+pub fn decimal(value: f64, places: usize) -> String {
+    format!("{value:.places$}").replace('.', tr("."))
 }
 
 pub fn format_bytes(bytes: Option<i64>) -> String {
@@ -1381,11 +1052,11 @@ pub fn format_bytes(bytes: Option<i64>) -> String {
     }
     let gb = b as f64 / (1024.0 * 1024.0 * 1024.0);
     if gb >= 1.0 {
-        return trf("{} GB", &[&format!("{gb:.2}")]);
+        return trf("{} GB", &[&decimal(gb, 2)]);
     }
     let mb = b as f64 / (1024.0 * 1024.0);
     if mb >= 1.0 {
-        return trf("{} MB", &[&format!("{mb:.1}")]);
+        return trf("{} MB", &[&decimal(mb, 1)]);
     }
     let kb = b as f64 / 1024.0;
     trf("{} KB", &[&format!("{kb:.0}")])
@@ -1436,7 +1107,7 @@ mod tests {
         };
         DisplayMetrics::compute_for(vw, vh, &prefs)
     }
-    use crate::backend::models::{CustomThemeSpec, InterfaceFontMode, UiScaleMode};
+    use crate::backend::models::UiScaleMode;
 
     #[test]
     fn display_metrics_scales_hero_cards_and_targets_across_presets() {
@@ -1525,19 +1196,6 @@ mod tests {
     }
 
     #[test]
-    fn hover_glow_scales_smoothly_and_is_empty_at_rest() {
-        assert!(hover_glow(colors::white(), 0.0, 1.0).is_empty());
-        assert!(hover_glow(colors::white(), 0.005, 1.0).is_empty());
-
-        let mid = hover_glow(colors::white(), 0.5, 1.0);
-        let full = hover_glow(colors::white(), 1.0, 1.0);
-        assert_eq!(mid.len(), 2);
-        assert_eq!(full.len(), 2);
-        assert!(f32::from(full[0].blur_radius) > f32::from(mid[0].blur_radius));
-        assert!(full[0].color.a > mid[0].color.a);
-    }
-
-    #[test]
     fn ambient_palette_extracts_warm_amber_olive_and_neutral() {
         // Warm amber BGRA frame (Griselda style: R=215, G=120, B=24 -> [B, G, R, A])
         let mut amber = vec![0u8; 48 * 27 * 4];
@@ -1579,54 +1237,30 @@ mod tests {
         assert!(pop_olive.a >= 0.94);
     }
 
-    #[test]
-    fn resolved_theme_default_crustyfin_matches_original_palette_exact() {
-        let prefs = ThemePreferences::default().normalized();
-        let resolved = ResolvedTheme::from_prefs(&prefs, false);
-        assert!(!resolved.is_light);
-        assert_eq!(resolved.canvas, Hsla::from(gpui::rgb(0x0D0D0F)));
-        assert_eq!(resolved.surface, Hsla::from(gpui::rgb(0x17171A)));
-        assert_eq!(resolved.surface_recessed, Hsla::from(gpui::rgb(0x121215)));
-        assert_eq!(resolved.accent, Hsla::from(gpui::rgb(0xFFFFFF)));
-        assert_eq!(resolved.on_accent, Hsla::from(gpui::rgb(0x000000)));
-        assert_eq!(resolved.interface_font, "Outfit");
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let lum = |c: Hsla| {
+            let c = c.to_rgb();
+            let lin = |v: f32| {
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
     #[test]
-    fn resolved_theme_handles_system_light_presets_custom_contrast_and_glass() {
-        let mut prefs = ThemePreferences {
-            color_scheme: ColorSchemeMode::System,
-            theme_id: "ocean".to_string(),
-            contrast_pct: 120,
-            glass_opacity_pct: 50,
-            inherit_details_backdrop: false,
-            interface_font: InterfaceFontMode::JetBrainsMono,
-            custom_themes: vec![CustomThemeSpec {
-                id: "custom-rose".to_string(),
-                name: "Rose".to_string(),
-                accent_rgb: 0xF43F5E,
-                tint_rgb: 0x1D1418,
-                tint_strength: 40,
-            }],
-        };
-
-        let light = ResolvedTheme::from_prefs(&prefs, true);
-        assert!(light.is_light);
-        assert!(light.canvas.l > 0.85);
-        assert!(light.text_primary.l < 0.25);
-        assert_eq!(light.interface_font, "JetBrains Mono");
-
-        let dark = ResolvedTheme::from_prefs(&prefs, false);
-        assert!(!dark.is_light);
-        assert!(dark.canvas.l < 0.20);
-        assert!(dark.text_primary.l > 0.85);
-
-        prefs.theme_id = "custom-rose".to_string();
-        let custom_dark = ResolvedTheme::from_prefs(&prefs, false);
-        assert_eq!(custom_dark.accent, Hsla::from(gpui::rgb(0xF43F5E)));
-
-        let low_glass = scale_glass_alpha(0.85, 35);
-        let high_glass = scale_glass_alpha(0.85, 100);
-        assert!(low_glass < 0.85 && high_glass > 0.85);
+    fn every_text_colour_is_readable() {
+        let t = active_theme();
+        for bg in [t.canvas, t.surface, t.popover_bg] {
+            for text in
+                [t.text_primary, t.text_secondary, t.text_muted, t.text_subtle, t.text_faint, t.accent]
+            {
+                // 4.5:1 is the WCAG AA minimum for text; the faintest is for decoration only.
+                let min = if text == t.text_faint { 4.0 } else { 4.5 };
+                assert!(contrast(text, bg) >= min, "{:.2}", contrast(text, bg));
+            }
+        }
+        assert!(contrast(t.on_accent, t.accent) >= 7.0);
     }
 }

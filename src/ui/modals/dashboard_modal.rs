@@ -1,7 +1,8 @@
 use chrono::Local;
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
-use gpui::{AnimationExt, Context, CursorStyle, Entity, IntoElement, SharedString, Window, div, prelude::*, px};
+use gpui::{AnimationExt, Context, CursorStyle, Entity, IntoElement, SharedString, Window, div, prelude::*};
 use std::time::Duration;
 
 use crate::backend::models::{
@@ -9,7 +10,8 @@ use crate::backend::models::{
 };
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::components::loading_skeleton::status_loading_pill;
-use crate::ui::icons::{IconName, icon};
+use super::{icon, px};
+use crate::ui::icons::IconName;
 use crate::ui::theme::{self, colors, format_relative_iso, format_ticks_hms, radii};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,7 +364,7 @@ impl Render for ServerDashboardModal {
                                             .text_size(px(crate::ui::theme::ft(12.)))
                                             .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                             .text_color(colors::on_accent())
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.app_state.update(cx, |s, cx| s.trigger_library_scan(cx));
                                             }))
                                             .child(icon(IconName::RefreshCw, 13., colors::on_accent()))
@@ -381,7 +383,7 @@ impl Render for ServerDashboardModal {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx)))
+                                            .on_press(cx.listener(|this, _, _, cx| this.refresh_all(cx)))
                                             .child(icon(IconName::RotateCw, 14., colors::text_secondary())),
                                     )
                                     .child(
@@ -398,7 +400,7 @@ impl Render for ServerDashboardModal {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.app_state.update(cx, |s, cx| {
                                                     s.active_modal = None;
                                                     cx.notify();
@@ -446,7 +448,7 @@ impl Render for ServerDashboardModal {
                             .id("dash-scroll-body")
                             .flex_1()
                             .min_h(px(0.))
-                            .overflow_y_scroll()
+                            .scroll_list()
                             .p(px(24.))
                             .flex()
                             .flex_col()
@@ -609,7 +611,7 @@ impl ServerDashboardModal {
                                                 .text_size(px(crate::ui::theme::ft(9.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::emerald_light())
-                                                .child(tr("THIS DEVICE")),
+                                                .child(tr("This device")),
                                         )
                                     })
                                     .when(sess.now_playing_item.is_some(), |r| {
@@ -658,7 +660,7 @@ impl ServerDashboardModal {
                                                     .text_size(px(crate::ui::theme::ft(10.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::red_light())
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                    .on_press(cx.listener(move |this, _, _, cx| {
                                                         this.revoke_session(dev_id.clone(), cx);
                                                     }))
                                                     .child(if confirming { tr("Confirm?") } else { tr("End") }),
@@ -844,7 +846,7 @@ impl ServerDashboardModal {
                             } else {
                                 colors::text_primary()
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.toggle_task(t_clone.clone(), cx);
                             }))
                             .child(icon(
@@ -938,15 +940,15 @@ impl ServerDashboardModal {
                     .grid_cols(3)
                     .gap(px(12.))
                     .child(stat_card(
-                        tr("SERVER NAME"),
+                        tr("Server name"),
                         info.map(|i| i.server_name.as_str()).unwrap_or("—"),
                     ))
                     .child(stat_card(
-                        tr("VERSION"),
+                        tr("Version"),
                         info.map(|i| i.version.as_str()).unwrap_or("—"),
                     ))
                     .child(stat_card(
-                        tr("LOCAL ADDRESS"),
+                        tr("Local address"),
                         info.and_then(|i| i.local_address.as_deref()).unwrap_or("—"),
                     )),
             )
@@ -960,7 +962,7 @@ impl ServerDashboardModal {
                             .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child(tr("LIBRARY VIRTUAL FOLDERS")),
+                            .child(tr("Library virtual folders")),
                     )
                     .child(
                         div()
@@ -1041,7 +1043,7 @@ fn dash_tab(
         .text_size(px(crate::ui::theme::ft(12.)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
-        .on_click(on_click)
+        .on_press(on_click)
         .child(icon(ic, 13., if active { colors::on_accent() } else { colors::text_muted() }))
         .child(label)
 }

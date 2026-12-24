@@ -1,9 +1,13 @@
 pub mod breadcrumbs;
+pub mod button;
+pub mod cover_card;
 pub mod cover_image;
 pub mod ellipsis_text;
 pub mod hover_info;
 pub mod media_card;
+pub mod motion;
 pub mod scroll_controls;
+pub mod tape;
 pub mod text_input;
 pub mod window_frame;
 pub mod virtual_grid;

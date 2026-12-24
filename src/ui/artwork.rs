@@ -5,7 +5,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, Resource, RetainAllImageCache, SharedUri, Task, Window,
 };
 
-use super::app_state::{CrustyFinState, ViewCategory, classify_library, filter_and_sort_catalog};
+use super::app_state::{Catalog, CrustyFinState, ViewCategory, classify_library, filter_and_sort_catalog};
 use super::app_view::CrustyFinApp;
 use super::widgets::cover_image::load_cached_uri;
 use crate::backend::models::MediaItem;
@@ -177,16 +177,16 @@ fn first_tab_images(state: &CrustyFinState) -> Vec<SharedUri> {
     let shows = first(
         ViewCategory::TvShows,
         &state.shows_catalog,
-        state.shows_filter,
-        state.shows_sort,
-        state.shows_genre.as_deref(),
+        state.catalog_view(Catalog::Shows).filter,
+        state.catalog_view(Catalog::Shows).sort,
+        state.catalog_view(Catalog::Shows).genre.as_deref(),
     );
     let movies = first(
         ViewCategory::Movies,
         &state.movies_catalog,
-        state.movies_filter,
-        state.movies_sort,
-        state.movies_genre.as_deref(),
+        state.catalog_view(Catalog::Movies).filter,
+        state.catalog_view(Catalog::Movies).sort,
+        state.catalog_view(Catalog::Movies).genre.as_deref(),
     );
     append_posters(&mut urls, &shows, &movies);
     urls

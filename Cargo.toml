@@ -29,6 +29,7 @@ base64 = "0.22"
 # Already in the tree through gpui's rand 0.9; OS randomness for per-launch player secrets.
 getrandom = "0.3"
 image = { version = "0.25", default-features = false }
+resvg = { version = "0.45", default-features = false, features = ["text"] }
 smallvec = "1"
 libloading = "0.8"
 

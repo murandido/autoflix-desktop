@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::trf;
 use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, linear_color_stop,
@@ -10,7 +11,7 @@ use crate::ui::widgets::ellipsis_text::ellipsis;
 use crate::backend::models::MediaItem;
 use crate::ui::app_state::{ContextMenuState, CrustyFinState};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::theme::{colors, hover_glow, hover_pill_layer, lerp_f32, lerp_hsla, radii};
+use crate::ui::theme::{colors, hover_pill_layer, lerp_f32, lerp_hsla, radii};
 use crate::ui::transitions;
 use crate::ui::widgets::cover_image::cover_img;
 use crate::ui::widgets::hover_info::{self, HoverInfo};
@@ -161,8 +162,7 @@ pub fn render_poster_card_with_info(
                         .right(px(-card_grow))
                         .rounded(radii::media_card())
                         .bg(colors::card_placeholder())
-                        .shadow(hover_glow(colors::hover_glow(), card_hover_t, 1.0))
-                        .on_hover(move |hovered, window, cx| {
+                        .on_point(move |hovered, window, cx| {
                             crate::ui::artwork::card_hover(&hover_state, &hover_item, *hovered, cx);
                             if info_on {
                                 hover_info::card_hovered(&card_hover_key, *hovered, window, cx);
@@ -175,7 +175,7 @@ pub fn render_poster_card_with_info(
                                 cx,
                             );
                         })
-                        .on_click(move |_, _, cx| {
+                        .on_press(move |_, _, cx| {
                             st_open.update(cx, |s, cx| s.open_details((*item_for_details).clone(), cx));
                         })
                         .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
@@ -269,7 +269,7 @@ pub fn render_poster_card_with_info(
                                 .cursor(CursorStyle::PointingHand)
                                 .relative()
                                 .size(px(circle_sz))
-                                .on_hover(move |hovered, window, cx| {
+                                .on_point(move |hovered, window, cx| {
                                     transitions::set_target(
                                         &fk,
                                         if *hovered { 1.0 } else { 0.0 },
@@ -281,29 +281,17 @@ pub fn render_poster_card_with_info(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(move |_, _, cx| {
+                                .on_press(move |_, _, cx| {
                                     cx.stop_propagation();
                                     st_fav.update(cx, |s, cx| {
                                         s.toggle_favorite((*item_for_fav).clone(), cx);
                                     });
                                 })
-                                .child(hover_pill_layer(
-                                    fav_hover_t,
-                                    1.5 * ui_scale,
-                                    radii::pill(),
-                                    if is_fav {
+                                .child(hover_pill_layer(fav_hover_t, 1.5 * ui_scale, radii::pill(), if is_fav {
                                         lerp_hsla(colors::rose_tint(), gpui::rgba(0xF43F5E44).into(), fav_hover_t)
                                     } else {
                                         lerp_hsla(gpui::rgba(0x00000088).into(), gpui::rgba(0xFFFFFF2A).into(), fav_hover_t)
-                                    },
-                                    if is_fav {
-                                        colors::rose_border()
-                                    } else {
-                                        lerp_hsla(colors::border_medium(), colors::white(), fav_hover_t)
-                                    },
-                                    if is_fav { colors::rose() } else { colors::white() },
-                                    0.9,
-                                ))
+                                    }))
                                 .child(icon(
                                     if is_fav {
                                         IconName::HeartFilled
@@ -325,7 +313,7 @@ pub fn render_poster_card_with_info(
                                 .cursor(CursorStyle::PointingHand)
                                 .relative()
                                 .size(px(circle_sz))
-                                .on_hover(move |hovered, window, cx| {
+                                .on_point(move |hovered, window, cx| {
                                     transitions::set_target(
                                         &wk,
                                         if *hovered { 1.0 } else { 0.0 },
@@ -337,29 +325,17 @@ pub fn render_poster_card_with_info(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(move |_, _, cx| {
+                                .on_press(move |_, _, cx| {
                                     cx.stop_propagation();
                                     st_watch.update(cx, |s, cx| {
                                         s.toggle_watched((*item_for_watch).clone(), cx);
                                     });
                                 })
-                                .child(hover_pill_layer(
-                                    watch_hover_t,
-                                    1.5 * ui_scale,
-                                    radii::pill(),
-                                    if is_played {
+                                .child(hover_pill_layer(watch_hover_t, 1.5 * ui_scale, radii::pill(), if is_played {
                                         lerp_hsla(colors::emerald_tint(), gpui::rgba(0x10B98144).into(), watch_hover_t)
                                     } else {
                                         lerp_hsla(gpui::rgba(0x00000088).into(), gpui::rgba(0xFFFFFF2A).into(), watch_hover_t)
-                                    },
-                                    if is_played {
-                                        colors::emerald_border()
-                                    } else {
-                                        lerp_hsla(colors::border_medium(), colors::white(), watch_hover_t)
-                                    },
-                                    if is_played { colors::emerald_light() } else { colors::white() },
-                                    0.9,
-                                ))
+                                    }))
                                 .child(icon(
                                     IconName::Check,
                                     badge_icon_sz,
@@ -388,7 +364,7 @@ pub fn render_poster_card_with_info(
                                     .cursor(CursorStyle::PointingHand)
                                     .relative()
                                     .size(px(base_play_sz))
-                                    .on_hover(move |hovered, window, cx| {
+                                    .on_point(move |hovered, window, cx| {
                                         transitions::set_target(
                                             &pk,
                                             if *hovered { 1.0 } else { 0.0 },
@@ -400,25 +376,17 @@ pub fn render_poster_card_with_info(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .on_click(move |_, _, cx| {
+                                    .on_press(move |_, _, cx| {
                                         cx.stop_propagation();
                                         st_play.update(cx, |s, cx| {
                                             s.play_item((*item_for_play).clone(), None, None, None, true, cx);
                                         });
                                     })
-                                    .child(hover_pill_layer(
-                                        play_hover_t.max(emphasis_t * 0.45),
-                                        2.5 * ui_scale,
-                                        radii::pill(),
-                                        lerp_hsla(
+                                    .child(hover_pill_layer(play_hover_t.max(emphasis_t * 0.45), 2.5 * ui_scale, radii::pill(), lerp_hsla(
                                             colors::white(),
                                             gpui::rgb(0xF6F6FB).into(),
                                             play_hover_t,
-                                        ),
-                                        colors::white(),
-                                        colors::white(),
-                                        1.1,
-                                    ))
+                                        )))
                                     .child(icon(
                                         IconName::PlayFilled,
                                         17.0 * ui_scale,

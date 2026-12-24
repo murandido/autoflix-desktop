@@ -1,23 +1,22 @@
 use gpui::{
     Animation, AnimationExt, App, AppContext, Bounds, Context, CursorStyle, Element, ElementId,
     Entity, GlobalElementId, InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels,
-    SharedString, Style, Subscription, Window, div, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    SharedString, Style, Subscription, Window, div, prelude::*, px,
 };
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::backend::{
-    app_updater::{self, AppUpdateApplyResult, AppUpdateInfo, GITHUB_RELEASES_URL},
+    app_updater,
     models::{
-        ColorSchemeMode, CustomThemeSpec, FontScaleMode, HERO_HEIGHT_PCT_DEFAULT,
+        FontScaleMode, HERO_HEIGHT_PCT_DEFAULT,
         HERO_HEIGHT_PCT_MAX, HERO_HEIGHT_PCT_MIN, HOME_CARD_PCT_DEFAULT, HOME_CARD_PCT_MAX,
-        HOME_CARD_PCT_MIN, HomeSectionKind, InterfaceFontMode,
-        PlaybackEngineMode, UiScaleMode, built_in_theme_presets,
-        format_hex_rgb, parse_hex_rgb,
+        HOME_CARD_PCT_MIN, HomeSectionKind, 
+        PlaybackEngineMode, UiScaleMode,
     },
     mpv_runner::{
         self, DetectedSystemPlayer, InbuiltLibMpvStatus, MpvInstallSource, MpvLocalStatus,
@@ -25,13 +24,14 @@ use crate::backend::{
     },
 };
 use crate::ui::app_state::{CrustyFinState, SettingsTab, ViewCategory, classify_library};
-use crate::ui::icons::{IconName, app_logo, icon};
+use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{self, DisplayMetrics, colors, hover_pill_layer, lerp_hsla, radii};
 use crate::ui::transitions;
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
 
 const AUDIO_LANGS: &[(&str, &str)] = &[
     ("original", "Original (Native)"),
+    ("por", "Portuguese"),
     ("eng", "English"),
     ("jpn", "Japanese"),
     ("fre", "French"),
@@ -46,6 +46,7 @@ const AUDIO_LANGS: &[(&str, &str)] = &[
 ];
 
 const SUB_LANGS: &[(&str, &str)] = &[
+    ("por", "Portuguese"),
     ("eng", "English"),
     ("jpn", "Japanese"),
     ("fre", "French"),
@@ -59,8 +60,6 @@ const SUB_LANGS: &[(&str, &str)] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThemeSlider {
-    Contrast,
-    GlassOpacity,
     HomeHeroHeight,
     DetailsHeroHeight,
     HomeCardSize,
@@ -75,26 +74,6 @@ impl ThemeSlider {
         }
     }
 }
-
-const CURATED_ACCENT_SWATCHES: &[(&str, u32)] = &[
-    ("White", 0xFFFFFF),
-    ("Indigo", 0x6E7BF2),
-    ("Ocean", 0x38BDF8),
-    ("Emerald", 0x34D399),
-    ("Ember", 0xFB923C),
-    ("Obsidian", 0xA855F7),
-    ("Rose", 0xF43F5E),
-    ("Gold", 0xFBBF24),
-];
-
-const CURATED_TINT_SWATCHES: &[(&str, u32)] = &[
-    ("Neutral", 0x17171A),
-    ("Slate", 0x131B26),
-    ("Forest", 0x121D18),
-    ("Amber", 0x1E1713),
-    ("Plum", 0x1A1523),
-    ("Wine", 0x1D1418),
-];
 
 pub struct SettingsModal {
     app_state: Entity<CrustyFinState>,
@@ -112,38 +91,14 @@ pub struct SettingsModal {
     libmpv_msg: Option<(String, bool)>,
     system_players: Vec<DetectedSystemPlayer>,
     custom_player_input: Entity<TextInput>,
-    app_update: Option<AppUpdateInfo>,
-    app_checking: bool,
-    app_installing: bool,
-    app_msg: Option<(String, bool)>,
     dragging_slider: Option<ThemeSlider>,
-    contrast_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    glass_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     home_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     details_hero_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     home_card_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    theme_creator_open: bool,
-    editing_custom_theme_id: Option<String>,
-    custom_theme_name_input: Entity<TextInput>,
-    custom_theme_accent_input: Entity<TextInput>,
-    custom_theme_tint_input: Entity<TextInput>,
-    custom_accent_rgb: u32,
-    custom_tint_rgb: u32,
     _subs: Vec<Subscription>,
 }
 
 impl SettingsModal {
-    /// Escape inside this dialog: backs out of what is open within it and returns `true`, or
-    /// returns `false` when nothing is, so the dialog itself closes.
-    pub fn back_out(&mut self, cx: &mut Context<Self>) -> bool {
-        // Only while it shows: it stays open behind the other tabs.
-        if self.theme_creator_open && self.tab == SettingsTab::HomeLayout {
-            self.theme_creator_open = false;
-            cx.notify();
-            return true;
-        }
-        false
-    }
 
     pub fn new(app_state: Entity<CrustyFinState>, tab: SettingsTab, cx: &mut Context<Self>) -> Self {
         let custom_saved = app_state
@@ -166,57 +121,6 @@ impl SettingsModal {
             }
         });
 
-        let custom_accent_rgb: u32 = 0x38BDF8;
-        let custom_tint_rgb: u32 = 0x131B26;
-        let custom_theme_name_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder(tr("Theme name (e.g. Midnight Sky)"))
-                .with_initial_value(tr("Custom Theme"))
-        });
-        let custom_theme_accent_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder("#38BDF8")
-                .with_initial_value(format_hex_rgb(custom_accent_rgb))
-                .monospace(true)
-        });
-        let custom_theme_tint_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_placeholder("#131B26")
-                .with_initial_value(format_hex_rgb(custom_tint_rgb))
-                .monospace(true)
-        });
-        let sub_theme_name = cx.subscribe(&custom_theme_name_input, |this, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Submit(_)) {
-                this.save_custom_theme_from_creator(cx);
-            }
-        });
-        let sub_theme_accent = cx.subscribe(&custom_theme_accent_input, |this, _, ev: &TextInputEvent, cx| {
-            match ev {
-                TextInputEvent::Change(txt) => {
-                    if let Some(rgb) = parse_hex_rgb(txt) {
-                        this.custom_accent_rgb = rgb;
-                        cx.notify();
-                    }
-                }
-                TextInputEvent::Submit(_) => {
-                    this.save_custom_theme_from_creator(cx);
-                }
-            }
-        });
-        let sub_theme_tint = cx.subscribe(&custom_theme_tint_input, |this, _, ev: &TextInputEvent, cx| {
-            match ev {
-                TextInputEvent::Change(txt) => {
-                    if let Some(rgb) = parse_hex_rgb(txt) {
-                        this.custom_tint_rgb = rgb;
-                        cx.notify();
-                    }
-                }
-                TextInputEvent::Submit(_) => {
-                    this.save_custom_theme_from_creator(cx);
-                }
-            }
-        });
-
         let mpv_status = mpv_runner::detect_mpv_status();
         let libmpv_status = mpv_runner::detect_libmpv_status();
         let system_players = mpv_runner::detect_system_players();
@@ -236,29 +140,11 @@ impl SettingsModal {
             libmpv_msg: None,
             system_players,
             custom_player_input,
-            app_update: None,
-            app_checking: false,
-            app_installing: false,
-            app_msg: None,
             dragging_slider: None,
-            contrast_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            glass_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             home_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             details_hero_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             home_card_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            theme_creator_open: false,
-            editing_custom_theme_id: None,
-            custom_theme_name_input,
-            custom_theme_accent_input,
-            custom_theme_tint_input,
-            custom_accent_rgb,
-            custom_tint_rgb,
-            _subs: vec![
-                sub_custom_player,
-                sub_theme_name,
-                sub_theme_accent,
-                sub_theme_tint,
-            ],
+            _subs: vec![sub_custom_player],
         };
         if tab == SettingsTab::Engine {
             this.refresh_engine_and_app_checks(cx);
@@ -288,9 +174,6 @@ impl SettingsModal {
         }
         if self.libmpv_latest.is_none() && !self.libmpv_checking {
             self.check_libmpv_update(cx);
-        }
-        if self.app_update.is_none() && !self.app_checking {
-            self.check_app_update(cx);
         }
         cx.notify();
     }
@@ -523,91 +406,8 @@ impl SettingsModal {
         .detach();
     }
 
-    fn check_app_update(&mut self, cx: &mut Context<Self>) {
-        if self.app_checking {
-            return;
-        }
-        self.app_checking = true;
-        self.app_msg = None;
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move {
-                app_updater::check_for_app_update().await
-            })
-            .await;
-
-            let _ = this.update(cx, |this, cx| {
-                this.app_checking = false;
-                match res {
-                    Ok(info) => {
-                        this.app_update = Some(info);
-                    }
-                    Err(e) => {
-                        this.app_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn install_app_update(&mut self, cx: &mut Context<Self>) {
-        if self.app_installing {
-            return;
-        }
-        let Some(info) = self.app_update.clone() else {
-            self.check_app_update(cx);
-            return;
-        };
-        let confirm_prompt = tr("Click Install Update again to download, replace app & restart CrustyFin");
-        if self.app_msg.as_ref().map(|(m, _)| m.as_str()) != Some(confirm_prompt) {
-            self.app_msg = Some((confirm_prompt.into(), false));
-            cx.notify();
-            return;
-        }
-        self.app_installing = true;
-        self.app_msg = Some((tr("Downloading release update from GitHub...").into(), false));
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move {
-                app_updater::download_and_install_app_update(&info).await
-            })
-            .await;
-
-            let mut should_quit = false;
-            let _ = this.update(cx, |this, cx| {
-                this.app_installing = false;
-                match res {
-                    Ok(AppUpdateApplyResult::Restarting) => {
-                        this.app_msg = Some((tr("Update installed — restarting CrustyFin...").into(), false));
-                        should_quit = true;
-                    }
-                    Ok(AppUpdateApplyResult::Revealed(path)) => {
-                        this.app_msg = Some((
-                            trf("Downloaded update to {} (close & launch new build)", &[&path.display()]),
-                            false,
-                        ));
-                    }
-                    Err(e) => {
-                        this.app_msg = Some((crate::backend::jellyfin::user_facing_error(&e), true));
-                    }
-                }
-                cx.notify();
-            });
-            if should_quit {
-                let _ = cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    }
-
     fn update_slider_from_x(&mut self, slider: ThemeSlider, mouse_x: Pixels, cx: &mut Context<Self>) {
         let (bounds, min_pct, max_pct) = match slider {
-            ThemeSlider::Contrast => (self.contrast_slider_bounds.get(), 50.0_f32, 125.0_f32),
-            ThemeSlider::GlassOpacity => (self.glass_slider_bounds.get(), 35.0_f32, 100.0_f32),
             ThemeSlider::HomeHeroHeight => (
                 self.home_hero_slider_bounds.get(),
                 HERO_HEIGHT_PCT_MIN as f32,
@@ -633,8 +433,6 @@ impl SettingsModal {
         let frac = ((mx - left) / w).clamp(0.0, 1.0);
         let next_val = (min_pct + frac * (max_pct - min_pct)).round() as u8;
         let current = match slider {
-            ThemeSlider::Contrast => self.app_state.read(cx).theme_prefs.contrast_pct,
-            ThemeSlider::GlassOpacity => self.app_state.read(cx).theme_prefs.glass_opacity_pct,
             ThemeSlider::HomeHeroHeight => {
                 self.app_state.read(cx).home_prefs.normalized().home_hero_height_pct
             }
@@ -647,72 +445,11 @@ impl SettingsModal {
         };
         if next_val != current {
             self.app_state.update(cx, |s, cx| match slider {
-                ThemeSlider::Contrast => s.set_theme_contrast(next_val, cx),
-                ThemeSlider::GlassOpacity => s.set_theme_glass_opacity(next_val, cx),
                 ThemeSlider::HomeHeroHeight => s.set_home_hero_height_pct(next_val, cx),
                 ThemeSlider::DetailsHeroHeight => s.set_details_hero_height_pct(next_val, cx),
                 ThemeSlider::HomeCardSize => s.set_home_card_size_pct(next_val, cx),
             });
         }
-    }
-
-    fn open_theme_creator(
-        &mut self,
-        name: String,
-        accent_rgb: u32,
-        tint_rgb: u32,
-        editing_id: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.theme_creator_open = true;
-        self.editing_custom_theme_id = editing_id;
-        self.custom_accent_rgb = accent_rgb;
-        self.custom_tint_rgb = tint_rgb;
-        self.custom_theme_name_input
-            .update(cx, |inp, cx| inp.set_text(name, cx));
-        self.custom_theme_accent_input
-            .update(cx, |inp, cx| inp.set_text(format_hex_rgb(accent_rgb), cx));
-        self.custom_theme_tint_input
-            .update(cx, |inp, cx| inp.set_text(format_hex_rgb(tint_rgb), cx));
-        self.custom_theme_name_input.read(cx).focus(window);
-        cx.notify();
-    }
-
-    fn save_custom_theme_from_creator(&mut self, cx: &mut Context<Self>) {
-        let raw_name = self.custom_theme_name_input.read(cx).text().trim().to_string();
-        let name = if raw_name.is_empty() {
-            tr("Custom Theme").to_string()
-        } else {
-            raw_name
-        };
-        let accent_rgb = parse_hex_rgb(self.custom_theme_accent_input.read(cx).text())
-            .unwrap_or(self.custom_accent_rgb);
-        let tint_rgb = parse_hex_rgb(self.custom_theme_tint_input.read(cx).text())
-            .unwrap_or(self.custom_tint_rgb);
-        self.custom_accent_rgb = accent_rgb;
-        self.custom_tint_rgb = tint_rgb;
-
-        let id = self.editing_custom_theme_id.take().unwrap_or_else(|| {
-            let ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(1);
-            format!("custom-{}", ms)
-        });
-        let spec = CustomThemeSpec {
-            id,
-            name,
-            accent_rgb,
-            tint_rgb,
-            tint_strength: 38,
-        };
-        self.app_state.update(cx, |s, cx| {
-            s.save_custom_theme(spec, true, cx);
-        });
-        self.theme_creator_open = false;
-        self.flash_saved(cx);
-        cx.notify();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -767,7 +504,7 @@ impl SettingsModal {
                                         .items_center()
                                         .justify_center()
                                         .hover(|s| s.bg(colors::pill_hover()))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_press(cx.listener(move |this, _, _, cx| {
                                             this.app_state.update(cx, |s, cx| match slider_kind {
                                                 ThemeSlider::HomeHeroHeight => {
                                                     s.set_home_hero_height_pct(HERO_HEIGHT_PCT_DEFAULT, cx)
@@ -778,7 +515,6 @@ impl SettingsModal {
                                                 ThemeSlider::HomeCardSize => {
                                                     s.set_home_card_size_pct(HOME_CARD_PCT_DEFAULT, cx)
                                                 }
-                                                _ => {}
                                             });
                                             this.flash_saved(cx);
                                         }))
@@ -871,1342 +607,6 @@ impl SettingsModal {
             )
     }
 
-    fn render_appearance_section(
-        &self,
-        ui_scale: f32,
-        metrics: &DisplayMetrics,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let state = self.app_state.read(cx);
-        let prefs = state.theme_prefs.clone();
-        let sys_light = state.system_is_light;
-        let effective_light = theme::is_light_mode();
-
-        struct ThemeCardItem {
-            id: String,
-            name: String,
-            tag: Option<&'static str>,
-            light_a: gpui::Hsla,
-            light_b: gpui::Hsla,
-            dark_a: gpui::Hsla,
-            dark_b: gpui::Hsla,
-            clone_accent: u32,
-            clone_tint: u32,
-            is_custom: bool,
-        }
-
-        let mut cards: Vec<ThemeCardItem> = built_in_theme_presets()
-            .iter()
-            .map(|p| ThemeCardItem {
-                id: p.id.to_string(),
-                name: p.name.to_string(),
-                tag: None,
-                light_a: gpui::rgb(0xFFFFFF).into(),
-                light_b: gpui::rgb(if p.is_monochrome_default {
-                    0xD4D7DF
-                } else {
-                    p.swatch_light_rgb
-                })
-                .into(),
-                dark_a: gpui::rgb(if p.is_monochrome_default {
-                    0x30323C
-                } else {
-                    p.dark_accent_rgb
-                })
-                .into(),
-                dark_b: gpui::rgb(if p.is_monochrome_default {
-                    0x101014
-                } else {
-                    p.dark_surface_rgb
-                })
-                .into(),
-                clone_accent: if p.is_monochrome_default {
-                    0xFFFFFF
-                } else {
-                    p.dark_accent_rgb
-                },
-                clone_tint: p.dark_surface_rgb,
-                is_custom: false,
-            })
-            .collect();
-
-        for custom in &prefs.custom_themes {
-            let acc: gpui::Hsla = gpui::rgb(custom.accent_rgb).into();
-            cards.push(ThemeCardItem {
-                id: custom.id.clone(),
-                name: custom.name.clone(),
-                tag: Some(tr("Custom")),
-                light_a: gpui::rgb(0xFFFFFF).into(),
-                light_b: colors::with_alpha(acc, 0.72),
-                dark_a: acc,
-                dark_b: gpui::rgb(custom.tint_rgb).into(),
-                clone_accent: custom.accent_rgb,
-                clone_tint: custom.tint_rgb,
-                is_custom: true,
-            });
-        }
-
-        let contrast_frac = ((prefs.contrast_pct as f32 - 50.0) / 75.0).clamp(0.0, 1.0);
-        let glass_frac = ((prefs.glass_opacity_pct as f32 - 35.0) / 65.0).clamp(0.0, 1.0);
-        let creator_accent: gpui::Hsla = gpui::rgb(self.custom_accent_rgb).into();
-        let creator_tint: gpui::Hsla = gpui::rgb(self.custom_tint_rgb).into();
-        let creator_open = self.theme_creator_open;
-        let create_btn_t = transitions::is_hover_animated("st-theme-create-btn");
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(metrics.s(18.)))
-            // A. Color Scheme (System / Light / Dark visual wireframe cards)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(metrics.s(10.)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics.t(12.)))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(colors::text_muted())
-                                            .child(tr("COLOR SCHEME")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics.t(11.)))
-                                            .text_color(colors::text_subtle())
-                                            .child(tr("Follow your OS appearance automatically or lock Light / Dark mode")),
-                                    ),
-                            )
-                            .when(prefs.color_scheme == ColorSchemeMode::System, |r| {
-                                r.child(
-                                    div()
-                                        .px(px(metrics.s(8.)))
-                                        .py(px(metrics.s(3.)))
-                                        .rounded(radii::pill())
-                                        .bg(colors::pill_surface())
-                                        .border_1()
-                                        .border_color(colors::border_subtle())
-                                        .font_family(theme::FONT_MONO)
-                                        .text_size(px(metrics.t(10.)))
-                                        .text_color(colors::text_secondary())
-                                        .child(if sys_light {
-                                            tr("OS: LIGHT")
-                                        } else {
-                                            tr("OS: DARK")
-                                        }),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(metrics.s(10.)))
-                            .children(ColorSchemeMode::all().into_iter().map(|mode| {
-                                let active = prefs.color_scheme == mode;
-                                let scheme_key = match mode {
-                                    ColorSchemeMode::System => "system",
-                                    ColorSchemeMode::Light => "light",
-                                    ColorSchemeMode::Dark => "dark",
-                                };
-                                let dot_col = colors::accent();
-                                let light_acc: gpui::Hsla = if dot_col.l > 0.85 {
-                                    gpui::rgb(0x111215).into()
-                                } else {
-                                    dot_col
-                                };
-                                let dark_acc: gpui::Hsla = if dot_col.l < 0.18 {
-                                    gpui::rgb(0xFFFFFF).into()
-                                } else {
-                                    dot_col
-                                };
-                                let crusty_mini = |light: bool| {
-                                    let bg_col = gpui::rgb(if light { 0xF4F4F6 } else { 0x0D0D0F });
-                                    let hero_top = gpui::rgb(if light { 0xE2E5ED } else { 0x1D1E26 });
-                                    let pill_bg = gpui::rgb(if light { 0xFFFFFF } else { 0x1A1B22 });
-                                    let pill_bd = gpui::rgb(if light { 0xD6DAE4 } else { 0x2C2E3A });
-                                    let bar_hi = gpui::rgb(if light { 0x1A1C22 } else { 0xECEEF4 });
-                                    let bar_lo = gpui::rgb(if light { 0x9CA3B2 } else { 0x525666 });
-                                    let card_bg = gpui::rgb(if light { 0xE5E7EF } else { 0x181920 });
-                                    let acc = if light { light_acc } else { dark_acc };
-
-                                    div()
-                                        .size_full()
-                                        .bg(bg_col)
-                                        .flex()
-                                        .flex_col()
-                                        .justify_between()
-                                        .child(
-                                            // Hero backdrop band + overlaid top pill nav & hero meta
-                                            div()
-                                                .flex_1()
-                                                .bg(linear_gradient(
-                                                    180.0,
-                                                    linear_color_stop(hero_top, 0.0),
-                                                    linear_color_stop(bg_col, 1.0),
-                                                ))
-                                                .p(px(metrics.s(5.)))
-                                                .flex()
-                                                .flex_col()
-                                                .justify_between()
-                                                // Top nav bar row
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(metrics.s(3.)))
-                                                                .child(div().w(px(metrics.s(14.))).h(px(metrics.s(6.))).rounded(radii::pill()).bg(acc))
-                                                                .child(div().w(px(metrics.s(12.))).h(px(metrics.s(6.))).rounded(radii::pill()).bg(pill_bg).border_1().border_color(pill_bd))
-                                                                .child(div().w(px(metrics.s(12.))).h(px(metrics.s(6.))).rounded(radii::pill()).bg(pill_bg).border_1().border_color(pill_bd)),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(metrics.s(2.5)))
-                                                                .child(div().w(px(metrics.s(14.))).h(px(metrics.s(6.))).rounded(radii::pill()).bg(pill_bg).border_1().border_color(pill_bd))
-                                                                .child(div().size(px(metrics.s(6.))).rounded(radii::pill()).bg(pill_bg).border_1().border_color(pill_bd)),
-                                                        ),
-                                                )
-                                                // Hero title + Play CTA + carousel dots
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_end()
-                                                        .justify_between()
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .flex_col()
-                                                                .gap(px(metrics.s(3.)))
-                                                                .child(div().h(px(metrics.s(4.5))).w(px(metrics.s(38.))).rounded(radii::pill()).bg(bar_hi))
-                                                                .child(div().h(px(metrics.s(2.5))).w(px(metrics.s(52.))).rounded(radii::pill()).bg(bar_lo))
-                                                                .child(
-                                                                    div()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .gap(px(metrics.s(3.)))
-                                                                        .child(div().w(px(metrics.s(16.))).h(px(metrics.s(6.))).rounded(radii::pill()).bg(acc))
-                                                                        .child(div().w(px(metrics.s(14.))).h(px(metrics.s(6.))).rounded(radii::pill()).bg(pill_bg).border_1().border_color(pill_bd)),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(metrics.s(2.)))
-                                                                .child(div().w(px(metrics.s(8.))).h(px(metrics.s(2.5))).rounded(radii::pill()).bg(acc))
-                                                                .child(div().size(px(metrics.s(2.5))).rounded(radii::pill()).bg(bar_lo)),
-                                                        ),
-                                                ),
-                                        )
-                                        // Bottom poster cards shelf
-                                        .child(
-                                            div()
-                                                .px(px(metrics.s(5.)))
-                                                .pb(px(metrics.s(4.)))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(metrics.s(4.)))
-                                                .child(div().flex_1().h(px(metrics.s(13.))).rounded(px(metrics.s(3.))).bg(card_bg).border_1().border_color(pill_bd))
-                                                .child(div().flex_1().h(px(metrics.s(13.))).rounded(px(metrics.s(3.))).bg(card_bg).border_1().border_color(pill_bd))
-                                                .child(div().flex_1().h(px(metrics.s(13.))).rounded(px(metrics.s(3.))).bg(card_bg).border_1().border_color(pill_bd))
-                                                .child(div().flex_1().h(px(metrics.s(13.))).rounded(px(metrics.s(3.))).bg(card_bg).border_1().border_color(pill_bd)),
-                                        )
-                                };
-
-                                div()
-                                    .id(SharedString::from(format!("st-scheme-{}", scheme_key)))
-                                    .flex_1()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .p(px(metrics.s(10.)))
-                                    .rounded(radii::control())
-                                    .bg(if active {
-                                        colors::accent_tint()
-                                    } else {
-                                        colors::modal_wizard()
-                                    })
-                                    .border_2()
-                                    .border_color(if active {
-                                        colors::accent()
-                                    } else {
-                                        colors::border_subtle()
-                                    })
-                                    .hover(|s| {
-                                        s.border_color(if active {
-                                            colors::accent()
-                                        } else {
-                                            colors::border_strong()
-                                        })
-                                    })
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(metrics.s(8.)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.app_state.update(cx, |s, cx| {
-                                            s.set_theme_color_scheme(mode, cx);
-                                        });
-                                        this.flash_saved(cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px(metrics.s(72.)))
-                                            .rounded(px(metrics.s(8.)))
-                                            .border_1()
-                                            .border_color(colors::border_subtle())
-                                            .overflow_hidden()
-                                            .map(|frame| match mode {
-                                                ColorSchemeMode::Light => frame.child(crusty_mini(true)),
-                                                ColorSchemeMode::Dark => frame.child(crusty_mini(false)),
-                                                ColorSchemeMode::System => frame.child(
-                                                    div()
-                                                        .size_full()
-                                                        .flex()
-                                                        .child(
-                                                            div()
-                                                                .w(gpui::relative(0.5))
-                                                                .h_full()
-                                                                .overflow_hidden()
-                                                                .child(
-                                                                    div()
-                                                                        .w(gpui::relative(2.0))
-                                                                        .h_full()
-                                                                        .child(crusty_mini(true)),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w(gpui::relative(0.5))
-                                                                .h_full()
-                                                                .overflow_hidden()
-                                                                .flex()
-                                                                .justify_end()
-                                                                .child(
-                                                                    div()
-                                                                        .w(gpui::relative(2.0))
-                                                                        .h_full()
-                                                                        .flex_shrink_0()
-                                                                        .child(crusty_mini(false)),
-                                                                ),
-                                                        ),
-                                                ),
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics.t(12.)))
-                                            .font_weight(if active {
-                                                gpui::FontWeight::BOLD
-                                            } else {
-                                                gpui::FontWeight::SEMIBOLD
-                                            })
-                                            .text_color(if active {
-                                                colors::text_primary()
-                                            } else {
-                                                colors::text_secondary()
-                                            })
-                                            .child(mode.label()),
-                                    )
-                            })),
-                    ),
-            )
-            // B. Themes (Preset cards + Custom theme creator)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(metrics.s(10.)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(metrics.s(10.)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics.t(12.)))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(colors::text_muted())
-                                            .child(tr("THEMES")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics.t(11.)))
-                                            .text_color(colors::text_subtle())
-                                            .child(tr("Click any theme to preview light & dark palettes instantly")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("st-theme-create-btn")
-                                    .relative()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .px(px(metrics.s(12.)))
-                                    .py(px(metrics.s(5.)))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(metrics.s(6.)))
-                                    .text_size(px(metrics.t(11.)))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(if creator_open {
-                                        colors::text_primary()
-                                    } else {
-                                        lerp_hsla(colors::text_secondary(), colors::text_primary(), create_btn_t)
-                                    })
-                                    .on_hover(|hovered, window, cx| {
-                                        transitions::set_target(
-                                            "st-theme-create-btn",
-                                            if *hovered { 1.0 } else { 0.0 },
-                                            170,
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if this.theme_creator_open {
-                                            this.theme_creator_open = false;
-                                            cx.notify();
-                                        } else {
-                                            this.open_theme_creator(
-                                                tr("Custom Theme").to_string(),
-                                                this.custom_accent_rgb,
-                                                this.custom_tint_rgb,
-                                                None,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }))
-                                    .child(hover_pill_layer(
-                                        create_btn_t,
-                                        1.5 * ui_scale,
-                                        radii::pill(),
-                                        if creator_open {
-                                            colors::accent_tint()
-                                        } else {
-                                            lerp_hsla(colors::pill_surface(), colors::pill_hover(), create_btn_t)
-                                        },
-                                        if creator_open {
-                                            colors::accent_border()
-                                        } else {
-                                            lerp_hsla(colors::border_subtle(), colors::border_strong(), create_btn_t)
-                                        },
-                                        colors::hover_glow(),
-                                        0.20,
-                                    ))
-                                    .child(icon(
-                                        if creator_open { IconName::X } else { IconName::Plus },
-                                        metrics.s(12.),
-                                        colors::text_secondary(),
-                                    ))
-                                    .child(if creator_open { tr("Close creator") } else { tr("Create theme") }),
-                            ),
-                    )
-                    // Collapsible Custom Theme Creator
-                    .when(creator_open, |col| {
-                        col.child(
-                            div()
-                                .p(px(metrics.s(14.)))
-                                .rounded(radii::control())
-                                .bg(colors::modal_wizard())
-                                .border_1()
-                                .border_color(colors::accent_border())
-                                .flex()
-                                .flex_col()
-                                .gap(px(metrics.s(12.)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(metrics.s(12.)))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(metrics.s(4.)))
-                                                .child(
-                                                    div()
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.t(10.)))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(colors::text_muted())
-                                                        .child(tr("CUSTOM THEME NAME")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .h(px(metrics.s(36.)))
-                                                        .px(px(metrics.s(12.)))
-                                                        .rounded(radii::control())
-                                                        .bg(colors::surface())
-                                                        .border_1()
-                                                        .border_color(colors::border_medium())
-                                                        .flex()
-                                                        .items_center()
-                                                        .child(div().flex_1().h_full().flex().items_center().child(self.custom_theme_name_input.clone())),
-                                                ),
-                                        )
-                                        // Live light/dark orb preview
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(metrics.s(8.)))
-                                                .pt(px(metrics.s(14.)))
-                                                .child(
-                                                    div()
-                                                        .size(px(metrics.s(32.)))
-                                                        .rounded(radii::pill())
-                                                        .border_1()
-                                                        .border_color(colors::border_subtle())
-                                                        .bg(linear_gradient(
-                                                            135.0,
-                                                            linear_color_stop(gpui::rgb(0xFFFFFF), 0.0),
-                                                            linear_color_stop(colors::with_alpha(creator_accent, 0.72), 1.0),
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .size(px(metrics.s(32.)))
-                                                        .rounded(radii::pill())
-                                                        .border_1()
-                                                        .border_color(colors::border_subtle())
-                                                        .bg(linear_gradient(
-                                                            135.0,
-                                                            linear_color_stop(creator_accent, 0.0),
-                                                            linear_color_stop(creator_tint, 1.0),
-                                                        )),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap(px(metrics.s(14.)))
-                                        // Accent picker
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(metrics.s(220.)))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(metrics.s(6.)))
-                                                .child(
-                                                    div()
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.t(10.)))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(colors::text_muted())
-                                                        .child(tr("ACCENT COLOR")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_wrap()
-                                                        .items_center()
-                                                        .gap(px(metrics.s(6.)))
-                                                        .children(CURATED_ACCENT_SWATCHES.iter().enumerate().map(|(i, (_lbl, hex))| {
-                                                            let hex_val = *hex;
-                                                            let selected = self.custom_accent_rgb == hex_val;
-                                                            div()
-                                                                .id(SharedString::from(format!("st-cacc-{}", i)))
-                                                                .cursor(CursorStyle::PointingHand)
-                                                                .size(px(metrics.s(22.)))
-                                                                .rounded(radii::pill())
-                                                                .bg(gpui::rgb(hex_val))
-                                                                .border_2()
-                                                                .border_color(if selected {
-                                                                    colors::text_primary()
-                                                                } else {
-                                                                    colors::border_medium()
-                                                                })
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.custom_accent_rgb = hex_val;
-                                                                    this.custom_theme_accent_input
-                                                                        .update(cx, |inp, cx| inp.set_text(format_hex_rgb(hex_val), cx));
-                                                                    cx.notify();
-                                                                }))
-                                                        }))
-                                                        .child(
-                                                            div()
-                                                                .w(px(metrics.s(86.)))
-                                                                .h(px(metrics.s(28.)))
-                                                                .px(px(metrics.s(8.)))
-                                                                .rounded(radii::control())
-                                                                .bg(colors::surface())
-                                                                .border_1()
-                                                                .border_color(colors::border_subtle())
-                                                                .flex()
-                                                                .items_center()
-                                                                .child(div().flex_1().h_full().flex().items_center().child(self.custom_theme_accent_input.clone())),
-                                                        ),
-                                                ),
-                                        )
-                                        // Surface tint picker
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(metrics.s(220.)))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(metrics.s(6.)))
-                                                .child(
-                                                    div()
-                                                        .font_family(theme::FONT_MONO)
-                                                        .text_size(px(metrics.t(10.)))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(colors::text_muted())
-                                                        .child(tr("SURFACE TINT")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_wrap()
-                                                        .items_center()
-                                                        .gap(px(metrics.s(6.)))
-                                                        .children(CURATED_TINT_SWATCHES.iter().enumerate().map(|(i, (_lbl, hex))| {
-                                                            let hex_val = *hex;
-                                                            let selected = self.custom_tint_rgb == hex_val;
-                                                            div()
-                                                                .id(SharedString::from(format!("st-ctint-{}", i)))
-                                                                .cursor(CursorStyle::PointingHand)
-                                                                .size(px(metrics.s(22.)))
-                                                                .rounded(radii::pill())
-                                                                .bg(gpui::rgb(hex_val))
-                                                                .border_2()
-                                                                .border_color(if selected {
-                                                                    colors::accent()
-                                                                } else {
-                                                                    colors::border_medium()
-                                                                })
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    this.custom_tint_rgb = hex_val;
-                                                                    this.custom_theme_tint_input
-                                                                        .update(cx, |inp, cx| inp.set_text(format_hex_rgb(hex_val), cx));
-                                                                    cx.notify();
-                                                                }))
-                                                        }))
-                                                        .child(
-                                                            div()
-                                                                .w(px(metrics.s(86.)))
-                                                                .h(px(metrics.s(28.)))
-                                                                .px(px(metrics.s(8.)))
-                                                                .rounded(radii::control())
-                                                                .bg(colors::surface())
-                                                                .border_1()
-                                                                .border_color(colors::border_subtle())
-                                                                .flex()
-                                                                .items_center()
-                                                                .child(div().flex_1().h_full().flex().items_center().child(self.custom_theme_tint_input.clone())),
-                                                        ),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(px(metrics.s(8.)))
-                                        .child(
-                                            div()
-                                                .id("st-ctheme-cancel")
-                                                .cursor(CursorStyle::PointingHand)
-                                                .px(px(metrics.s(12.)))
-                                                .py(px(metrics.s(6.)))
-                                                .rounded(radii::pill())
-                                                .bg(colors::pill_surface())
-                                                .border_1()
-                                                .border_color(colors::border_subtle())
-                                                .hover(|s| s.bg(colors::pill_hover()))
-                                                .text_size(px(metrics.t(11.)))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(colors::text_secondary())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.theme_creator_open = false;
-                                                    cx.notify();
-                                                }))
-                                                .child(tr("Cancel")),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("st-ctheme-save")
-                                                .cursor(CursorStyle::PointingHand)
-                                                .px(px(metrics.s(14.)))
-                                                .py(px(metrics.s(6.)))
-                                                .rounded(radii::pill())
-                                                .bg(colors::accent())
-                                                .hover(|s| s.bg(colors::accent_hover()))
-                                                .text_size(px(metrics.t(11.)))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(colors::on_accent())
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.save_custom_theme_from_creator(cx);
-                                                }))
-                                                .child(tr("Save & Apply")),
-                                        ),
-                                ),
-                        )
-                    })
-                    // 2-Column Theme Cards Grid
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(metrics.s(10.)))
-                            .children(cards.chunks(2).enumerate().map(|(row_idx, pair)| {
-                                div()
-                                    .flex()
-                                    .gap(px(metrics.s(10.)))
-                                    .children(pair.iter().enumerate().map(|(col_idx, card)| {
-                                        let card_idx = row_idx * 2 + col_idx;
-                                        let active = prefs.theme_id == card.id;
-                                        let cid_click = card.id.clone();
-                                        let cid_del = card.id.clone();
-                                        let clone_name = trf("{} Custom", &[&card.name]);
-                                        let clone_acc = card.clone_accent;
-                                        let clone_tint = card.clone_tint;
-                                        let is_custom = card.is_custom;
-
-                                        div()
-                                            .id(SharedString::from(format!("st-theme-card-{}", card_idx)))
-                                            .flex_1()
-                                            .min_w_0()
-                                            .cursor(CursorStyle::PointingHand)
-                                            .p(px(metrics.s(14.)))
-                                            .rounded(radii::control())
-                                            .bg(if active {
-                                                colors::accent_tint()
-                                            } else {
-                                                colors::modal_wizard()
-                                            })
-                                            .border_1()
-                                            .border_color(if active {
-                                                colors::accent()
-                                            } else {
-                                                colors::border_subtle()
-                                            })
-                                            .hover(|s| {
-                                                s.border_color(if active {
-                                                    colors::accent()
-                                                } else {
-                                                    colors::border_strong()
-                                                })
-                                            })
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(metrics.s(12.)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.app_state.update(cx, |s, cx| {
-                                                    s.set_theme_preset(cid_click.clone(), cx);
-                                                });
-                                                this.flash_saved(cx);
-                                            }))
-                                            // Light & Dark dual swatch orbs
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .py(px(metrics.s(4.)))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .gap(px(metrics.s(12.)))
-                                                    .child(
-                                                        div()
-                                                            .p(px(2.))
-                                                            .rounded(radii::pill())
-                                                            .border_2()
-                                                            .border_color(if active && effective_light {
-                                                                colors::accent()
-                                                            } else {
-                                                                colors::border_faint()
-                                                            })
-                                                            .child(
-                                                                div()
-                                                                    .size(px(metrics.s(36.)))
-                                                                    .rounded(radii::pill())
-                                                                    .border_1()
-                                                                    .border_color(colors::border_faint())
-                                                                    .bg(linear_gradient(
-                                                                        135.0,
-                                                                        linear_color_stop(card.light_a, 0.0),
-                                                                        linear_color_stop(card.light_b, 1.0),
-                                                                    )),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .p(px(2.))
-                                                            .rounded(radii::pill())
-                                                            .border_2()
-                                                            .border_color(if active && !effective_light {
-                                                                colors::accent()
-                                                            } else {
-                                                                colors::border_faint()
-                                                            })
-                                                            .child(
-                                                                div()
-                                                                    .size(px(metrics.s(36.)))
-                                                                    .rounded(radii::pill())
-                                                                    .border_1()
-                                                                    .border_color(colors::border_faint())
-                                                                    .bg(linear_gradient(
-                                                                        135.0,
-                                                                        linear_color_stop(card.dark_a, 0.0),
-                                                                        linear_color_stop(card.dark_b, 1.0),
-                                                                    )),
-                                                            ),
-                                                    ),
-                                            )
-                                            // Footer row: Theme Name + Tag + Copy / Delete
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap(px(metrics.s(6.)))
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(metrics.s(6.)))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(metrics.t(12.)))
-                                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(colors::text_primary())
-                                                                    .truncate()
-                                                                    .child(ellipsis(card.name.clone())),
-                                                            )
-                                                            .when_some(card.tag, |r, tag| {
-                                                                r.child(
-                                                                    div()
-                                                                        .flex_shrink_0()
-                                                                        .px(px(metrics.s(6.)))
-                                                                        .py(px(metrics.s(1.)))
-                                                                        .rounded(radii::pill())
-                                                                        .bg(colors::pill_surface())
-                                                                        .font_family(theme::FONT_MONO)
-                                                                        .text_size(px(metrics.t(9.)))
-                                                                        .text_color(colors::text_muted())
-                                                                        .child(tag),
-                                                                )
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(metrics.s(4.)))
-                                                            .child(
-                                                                div()
-                                                                    .id(SharedString::from(format!("st-theme-copy-{}", card_idx)))
-                                                                    .cursor(CursorStyle::PointingHand)
-                                                                    .size(px(metrics.s(24.)))
-                                                                    .rounded(px(metrics.s(6.)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_center()
-                                                                    .hover(|s| s.bg(colors::pill_hover()))
-                                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                                        cx.stop_propagation();
-                                                                        this.open_theme_creator(
-                                                                            clone_name.clone(),
-                                                                            clone_acc,
-                                                                            clone_tint,
-                                                                            None,
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    }))
-                                                                    .child(icon(IconName::Copy, metrics.s(12.), colors::text_muted())),
-                                                            )
-                                                            .when(is_custom, |act| {
-                                                                act.child(
-                                                                    div()
-                                                                        .id(SharedString::from(format!("st-theme-del-{}", card_idx)))
-                                                                        .cursor(CursorStyle::PointingHand)
-                                                                        .size(px(metrics.s(24.)))
-                                                                        .rounded(px(metrics.s(6.)))
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .justify_center()
-                                                                        .hover(|s| s.bg(colors::red_tint()))
-                                                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                                            cx.stop_propagation();
-                                                                            this.app_state.update(cx, |s, cx| {
-                                                                                s.delete_custom_theme(&cid_del, cx);
-                                                                            });
-                                                                            this.flash_saved(cx);
-                                                                        }))
-                                                                        .child(icon(IconName::Trash2, metrics.s(12.), colors::red_light())),
-                                                                )
-                                                            }),
-                                                    ),
-                                            )
-                                    }))
-                                    .when(pair.len() == 1, |row| row.child(div().flex_1()))
-                            })),
-                    ),
-            )
-            // C. Interface (Contrast slider, Glass opacity slider, Inherit details backdrop toggle)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(metrics.s(8.)))
-                    .child(
-                        div()
-                            .text_size(px(metrics.t(12.)))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_muted())
-                            .child(tr("INTERFACE")),
-                    )
-                    .child(
-                        div()
-                            .p(px(metrics.s(16.)))
-                            .rounded(radii::control())
-                            .bg(colors::modal_wizard())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .flex()
-                            .flex_col()
-                            .gap(px(metrics.s(14.)))
-                            // 1. Contrast Slider
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(metrics.s(14.)))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(metrics.s(220.)))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(metrics.s(8.)))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(metrics.t(13.)))
-                                                            .font_weight(gpui::FontWeight::BOLD)
-                                                            .text_color(colors::text_primary())
-                                                            .child(tr("Contrast")),
-                                                    )
-                                                    .when(prefs.contrast_pct != 100, |r| {
-                                                        r.child(
-                                                            div()
-                                                                .id("st-contrast-reset")
-                                                                .cursor(CursorStyle::PointingHand)
-                                                                .size(px(metrics.s(20.)))
-                                                                .rounded(radii::pill())
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .hover(|s| s.bg(colors::pill_hover()))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.app_state.update(cx, |s, cx| s.set_theme_contrast(100, cx));
-                                                                    this.flash_saved(cx);
-                                                                }))
-                                                                .child(icon(IconName::RotateCcw, metrics.s(11.), colors::text_muted())),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(metrics.t(11.)))
-                                                    .text_color(colors::text_subtle())
-                                                    .child(tr("Adjust the contrast of surfaces, text, and borders across the interface.")),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(metrics.s(10.)))
-                                            .child(
-                                                div()
-                                                    .w(px(metrics.s(46.)))
-                                                    .py(px(metrics.s(4.)))
-                                                    .rounded(px(metrics.s(6.)))
-                                                    .bg(colors::surface())
-                                                    .border_1()
-                                                    .border_color(colors::border_subtle())
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .font_family(theme::FONT_MONO)
-                                                    .text_size(px(metrics.t(11.)))
-                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                    .text_color(colors::text_primary())
-                                                    .child(format!("{}%", prefs.contrast_pct)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("st-contrast-slider")
-                                                    .cursor(CursorStyle::PointingHand)
-                                                    .relative()
-                                                    .w(px(metrics.s(156.)))
-                                                    .h(px(metrics.s(26.)))
-                                                    .flex()
-                                                    .items_center()
-                                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.dragging_slider = Some(ThemeSlider::Contrast);
-                                                        this.update_slider_from_x(ThemeSlider::Contrast, ev.position.x, cx);
-                                                    }))
-                                                    .child(SliderBoundsTracker {
-                                                        slot: self.contrast_slider_bounds.clone(),
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .w_full()
-                                                            .h(px(metrics.s(5.)))
-                                                            .rounded(radii::pill())
-                                                            .bg(colors::pill_surface())
-                                                            .border_1()
-                                                            .border_color(colors::border_faint())
-                                                            .overflow_hidden()
-                                                            .child(
-                                                                div()
-                                                                    .h_full()
-                                                                    .w(gpui::relative(contrast_frac))
-                                                                    .bg(colors::accent()),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .absolute()
-                                                            .inset_0()
-                                                            .flex()
-                                                            .items_center()
-                                                            .child(div().w(gpui::relative(contrast_frac)).h(px(1.)))
-                                                            .child(
-                                                                div()
-                                                                    .ml(px(-metrics.s(14.) * contrast_frac))
-                                                                    .size(px(metrics.s(14.)))
-                                                                    .rounded(radii::pill())
-                                                                    .bg(colors::surface())
-                                                                    .border_2()
-                                                                    .border_color(colors::accent())
-                                                                    .shadow_sm(),
-                                                            ),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            .child(div().h(px(1.)).bg(colors::border_faint()))
-                            // 2. Glass Opacity Slider
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(metrics.s(14.)))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(metrics.s(220.)))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(metrics.s(8.)))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(metrics.t(13.)))
-                                                            .font_weight(gpui::FontWeight::BOLD)
-                                                            .text_color(colors::text_primary())
-                                                            .child(tr("Glass opacity")),
-                                                    )
-                                                    .when(prefs.glass_opacity_pct != 85, |r| {
-                                                        r.child(
-                                                            div()
-                                                                .id("st-glass-reset")
-                                                                .cursor(CursorStyle::PointingHand)
-                                                                .size(px(metrics.s(20.)))
-                                                                .rounded(radii::pill())
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .hover(|s| s.bg(colors::pill_hover()))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.app_state.update(cx, |s, cx| s.set_theme_glass_opacity(85, cx));
-                                                                    this.flash_saved(cx);
-                                                                }))
-                                                                .child(icon(IconName::RotateCcw, metrics.s(11.), colors::text_muted())),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(metrics.t(11.)))
-                                                    .text_color(colors::text_subtle())
-                                                    .child(tr("Higher values make floating headers, bars, and frosted overlays more solid.")),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(metrics.s(10.)))
-                                            .child(
-                                                div()
-                                                    .w(px(metrics.s(46.)))
-                                                    .py(px(metrics.s(4.)))
-                                                    .rounded(px(metrics.s(6.)))
-                                                    .bg(colors::surface())
-                                                    .border_1()
-                                                    .border_color(colors::border_subtle())
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .font_family(theme::FONT_MONO)
-                                                    .text_size(px(metrics.t(11.)))
-                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                    .text_color(colors::text_primary())
-                                                    .child(format!("{}%", prefs.glass_opacity_pct)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("st-glass-slider")
-                                                    .cursor(CursorStyle::PointingHand)
-                                                    .relative()
-                                                    .w(px(metrics.s(156.)))
-                                                    .h(px(metrics.s(26.)))
-                                                    .flex()
-                                                    .items_center()
-                                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.dragging_slider = Some(ThemeSlider::GlassOpacity);
-                                                        this.update_slider_from_x(ThemeSlider::GlassOpacity, ev.position.x, cx);
-                                                    }))
-                                                    .child(SliderBoundsTracker {
-                                                        slot: self.glass_slider_bounds.clone(),
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .w_full()
-                                                            .h(px(metrics.s(5.)))
-                                                            .rounded(radii::pill())
-                                                            .bg(colors::pill_surface())
-                                                            .border_1()
-                                                            .border_color(colors::border_faint())
-                                                            .overflow_hidden()
-                                                            .child(
-                                                                div()
-                                                                    .h_full()
-                                                                    .w(gpui::relative(glass_frac))
-                                                                    .bg(colors::accent()),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .absolute()
-                                                            .inset_0()
-                                                            .flex()
-                                                            .items_center()
-                                                            .child(div().w(gpui::relative(glass_frac)).h(px(1.)))
-                                                            .child(
-                                                                div()
-                                                                    .ml(px(-metrics.s(14.) * glass_frac))
-                                                                    .size(px(metrics.s(14.)))
-                                                                    .rounded(radii::pill())
-                                                                    .bg(colors::surface())
-                                                                    .border_2()
-                                                                    .border_color(colors::accent())
-                                                                    .shadow_sm(),
-                                                            ),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            .child(div().h(px(1.)).bg(colors::border_faint()))
-                            // 3. Inherit Details Backdrop Toggle
-                            .child(
-                                div()
-                                    .id("st-inherit-backdrop-toggle")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(metrics.s(14.)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let next = !this.app_state.read(cx).theme_prefs.inherit_details_backdrop;
-                                        this.app_state.update(cx, |s, cx| {
-                                            s.set_inherit_details_backdrop(next, cx);
-                                        });
-                                        this.flash_saved(cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(metrics.t(13.)))
-                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                    .text_color(colors::text_primary())
-                                                    .child(tr("Inherit details page background from title backdrop")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(metrics.t(11.)))
-                                                    .text_color(colors::text_subtle())
-                                                    .child(tr("Tint movie, series & album pages using colors sampled from each title's backdrop or album cover.")),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .w(px(metrics.s(42.)))
-                                            .h(px(metrics.s(24.)))
-                                            .p(px(metrics.s(2.)))
-                                            .rounded(radii::pill())
-                                            .bg(if prefs.inherit_details_backdrop {
-                                                colors::accent()
-                                            } else {
-                                                colors::pill_surface()
-                                            })
-                                            .border_1()
-                                            .border_color(if prefs.inherit_details_backdrop {
-                                                colors::accent()
-                                            } else {
-                                                colors::border_medium()
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .when(prefs.inherit_details_backdrop, |r| r.justify_end())
-                                            .child(
-                                                div()
-                                                    .size(px(metrics.s(18.)))
-                                                    .rounded(radii::pill())
-                                                    .bg(if prefs.inherit_details_backdrop {
-                                                        colors::on_accent()
-                                                    } else {
-                                                        colors::text_muted()
-                                                    }),
-                                            ),
-                                    ),
-                            ),
-                    ),
-            )
-            // D. Typography (Interface font)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(metrics.s(8.)))
-                    .child(
-                        div()
-                            .text_size(px(metrics.t(12.)))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(colors::text_muted())
-                            .child(tr("TYPOGRAPHY")),
-                    )
-                    .child(
-                        div()
-                            .p(px(metrics.s(16.)))
-                            .rounded(radii::control())
-                            .bg(colors::modal_wizard())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(metrics.s(12.)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics.t(13.)))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(colors::text_primary())
-                                            .child(tr("Interface font")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics.t(11.)))
-                                            .text_color(colors::text_subtle())
-                                            .child(tr("Used across navigation, cards, and panels (technical metadata remains monospace).")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(metrics.s(8.)))
-                                    .children(InterfaceFontMode::all().into_iter().map(|font_mode| {
-                                        let active = prefs.interface_font == font_mode;
-                                        let fk = match font_mode {
-                                            InterfaceFontMode::Outfit => "outfit",
-                                            InterfaceFontMode::SystemSans => "system",
-                                            InterfaceFontMode::JetBrainsMono => "mono",
-                                        };
-                                        option_pill(
-                                            SharedString::from(format!("st-ifont-{}", fk)),
-                                            font_mode.label(),
-                                            active,
-                                            ui_scale,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.app_state.update(cx, |s, cx| {
-                                                    s.set_interface_font(font_mode, cx);
-                                                });
-                                                this.flash_saved(cx);
-                                            }),
-                                        )
-                                    })),
-                            ),
-                    ),
-            )
-    }
-
     fn render_top_bar_collections_section(
         &self,
         ui_scale: f32,
@@ -2240,7 +640,7 @@ impl SettingsModal {
                                     .text_size(px(metrics.t(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
-                                    .child(tr("TOP BAR COLLECTIONS")),
+                                    .child(tr("Top bar collections")),
                             )
                             .child(
                                 div()
@@ -2267,7 +667,7 @@ impl SettingsModal {
                                     colors::text_primary(),
                                     rst_t,
                                 ))
-                                .on_hover(|hovered, window, cx| {
+                                .on_point(|hovered, window, cx| {
                                     transitions::set_target(
                                         "st-nav-reset",
                                         if *hovered { 1.0 } else { 0.0 },
@@ -2276,29 +676,17 @@ impl SettingsModal {
                                         cx,
                                     );
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_press(cx.listener(|this, _, _, cx| {
                                     this.app_state.update(cx, |s, cx| {
                                         s.reset_nav_views(cx);
                                     });
                                     this.flash_saved(cx);
                                 }))
-                                .child(hover_pill_layer(
-                                    rst_t,
-                                    1.5 * ui_scale,
-                                    radii::pill(),
-                                    lerp_hsla(
+                                .child(hover_pill_layer(rst_t, 1.5 * ui_scale, radii::pill(), lerp_hsla(
                                         colors::pill_surface(),
                                         colors::pill_hover(),
                                         rst_t,
-                                    ),
-                                    lerp_hsla(
-                                        colors::border_subtle(),
-                                        colors::border_strong(),
-                                        rst_t,
-                                    ),
-                                    colors::hover_glow(),
-                                    0.20,
-                                ))
+                                    )))
                                 .child(icon(
                                     IconName::RotateCw,
                                     metrics.s(11.),
@@ -2457,7 +845,7 @@ impl SettingsModal {
                                                 })
                                                 .when(can_up, |d| {
                                                     d.cursor(CursorStyle::PointingHand)
-                                                        .on_hover(move |hovered, window, cx| {
+                                                        .on_point(move |hovered, window, cx| {
                                                             transitions::set_target(
                                                                 &up_key_h,
                                                                 if *hovered { 1.0 } else { 0.0 },
@@ -2466,7 +854,7 @@ impl SettingsModal {
                                                                 cx,
                                                             );
                                                         })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                        .on_press(cx.listener(move |this, _, _, cx| {
                                                             let id = vid_up.clone();
                                                             this.app_state.update(cx, |s, cx| {
                                                                 s.move_nav_view(&id, -1, cx);
@@ -2474,23 +862,11 @@ impl SettingsModal {
                                                             this.flash_saved(cx);
                                                         }))
                                                 })
-                                                .child(hover_pill_layer(
-                                                    up_t,
-                                                    1.2 * ui_scale,
-                                                    px(metrics.s(8.)),
-                                                    lerp_hsla(
+                                                .child(hover_pill_layer(up_t, 1.2 * ui_scale, px(metrics.s(8.)), lerp_hsla(
                                                         colors::pill_surface(),
                                                         colors::pill_hover(),
                                                         up_t,
-                                                    ),
-                                                    lerp_hsla(
-                                                        colors::border_subtle(),
-                                                        colors::border_strong(),
-                                                        up_t,
-                                                    ),
-                                                    colors::hover_glow(),
-                                                    0.20,
-                                                ))
+                                                    )))
                                                 .child("↑"),
                                         )
                                         .child(
@@ -2510,7 +886,7 @@ impl SettingsModal {
                                                 })
                                                 .when(can_down, |d| {
                                                     d.cursor(CursorStyle::PointingHand)
-                                                        .on_hover(move |hovered, window, cx| {
+                                                        .on_point(move |hovered, window, cx| {
                                                             transitions::set_target(
                                                                 &dn_key_h,
                                                                 if *hovered { 1.0 } else { 0.0 },
@@ -2519,7 +895,7 @@ impl SettingsModal {
                                                                 cx,
                                                             );
                                                         })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                        .on_press(cx.listener(move |this, _, _, cx| {
                                                             let id = vid_dn.clone();
                                                             this.app_state.update(cx, |s, cx| {
                                                                 s.move_nav_view(&id, 1, cx);
@@ -2527,23 +903,11 @@ impl SettingsModal {
                                                             this.flash_saved(cx);
                                                         }))
                                                 })
-                                                .child(hover_pill_layer(
-                                                    dn_t,
-                                                    1.2 * ui_scale,
-                                                    px(metrics.s(8.)),
-                                                    lerp_hsla(
+                                                .child(hover_pill_layer(dn_t, 1.2 * ui_scale, px(metrics.s(8.)), lerp_hsla(
                                                         colors::pill_surface(),
                                                         colors::pill_hover(),
                                                         dn_t,
-                                                    ),
-                                                    lerp_hsla(
-                                                        colors::border_subtle(),
-                                                        colors::border_strong(),
-                                                        dn_t,
-                                                    ),
-                                                    colors::hover_glow(),
-                                                    0.20,
-                                                ))
+                                                    )))
                                                 .child("↓"),
                                         )
                                         .child(
@@ -2567,7 +931,7 @@ impl SettingsModal {
                                                         tog_t,
                                                     )
                                                 })
-                                                .on_hover(move |hovered, window, cx| {
+                                                .on_point(move |hovered, window, cx| {
                                                     transitions::set_target(
                                                         &tog_key_h,
                                                         if *hovered { 1.0 } else { 0.0 },
@@ -2576,18 +940,14 @@ impl SettingsModal {
                                                         cx,
                                                     );
                                                 })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_press(cx.listener(move |this, _, _, cx| {
                                                     let id = vid_tog.clone();
                                                     this.app_state.update(cx, |s, cx| {
                                                         s.set_nav_view_visible(&id, !enabled, cx);
                                                     });
                                                     this.flash_saved(cx);
                                                 }))
-                                                .child(hover_pill_layer(
-                                                    tog_t,
-                                                    1.5 * ui_scale,
-                                                    radii::pill(),
-                                                    if enabled {
+                                                .child(hover_pill_layer(tog_t, 1.5 * ui_scale, radii::pill(), if enabled {
                                                         lerp_hsla(
                                                             colors::emerald_tint(),
                                                             colors::with_alpha(colors::emerald(), 0.21),
@@ -2599,23 +959,7 @@ impl SettingsModal {
                                                             colors::pill_hover(),
                                                             tog_t,
                                                         )
-                                                    },
-                                                    if enabled {
-                                                        colors::emerald_border()
-                                                    } else {
-                                                        lerp_hsla(
-                                                            colors::border_subtle(),
-                                                            colors::border_strong(),
-                                                            tog_t,
-                                                        )
-                                                    },
-                                                    if enabled {
-                                                        colors::emerald_light()
-                                                    } else {
-                                                        colors::hover_glow()
-                                                    },
-                                                    if enabled { 0.28 } else { 0.18 },
-                                                ))
+                                                    }))
                                                 .child(if enabled { tr("Visible") } else { tr("Hidden") }),
                                         ),
                                 )
@@ -2646,7 +990,7 @@ impl SettingsModal {
                     .text_size(px(metrics.t(12.)))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(colors::text_muted())
-                    .child(tr("INTERFACE LANGUAGE")),
+                    .child(tr("Interface language")),
             )
             .child(
                 div()
@@ -2789,7 +1133,7 @@ impl SettingsModal {
                             } else {
                                 lerp_hsla(colors::text_muted(), colors::text_primary(), tog_t)
                             })
-                            .on_hover(move |hovered, window, cx| {
+                            .on_point(move |hovered, window, cx| {
                                 transitions::set_target(
                                     tog_key,
                                     if *hovered { 1.0 } else { 0.0 },
@@ -2798,15 +1142,11 @@ impl SettingsModal {
                                     cx,
                                 );
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.app_state.update(cx, |s, cx| toggle(s, !visible, cx));
                                 this.flash_saved(cx);
                             }))
-                            .child(hover_pill_layer(
-                                tog_t,
-                                1.5 * ui_scale,
-                                radii::pill(),
-                                if visible {
+                            .child(hover_pill_layer(tog_t, 1.5 * ui_scale, radii::pill(), if visible {
                                     lerp_hsla(
                                         colors::emerald_tint(),
                                         colors::with_alpha(colors::emerald(), 0.21),
@@ -2814,19 +1154,7 @@ impl SettingsModal {
                                     )
                                 } else {
                                     lerp_hsla(colors::pill_surface(), colors::pill_hover(), tog_t)
-                                },
-                                if visible {
-                                    colors::emerald_border()
-                                } else {
-                                    lerp_hsla(colors::border_subtle(), colors::border_strong(), tog_t)
-                                },
-                                if visible {
-                                    colors::emerald_light()
-                                } else {
-                                    colors::hover_glow()
-                                },
-                                if visible { 0.28 } else { 0.18 },
-                            ))
+                                }))
                             .child(if visible { on_label } else { off_label }),
                     ),
             )
@@ -2844,7 +1172,7 @@ impl Render for SettingsModal {
         let fed_by_type = st.federation_settings.combine_libraries_by_type;
         let fed_best_only = st.federation_settings.best_copy_only;
         let vp = window.viewport_size();
-        let metrics = DisplayMetrics::compute_for(vp.width.into(), vp.height.into(), &home_prefs);
+        let metrics = DisplayMetrics::compute_for(vp.width.into(), vp.height.into(), &home_prefs).larger(1.35);
         let ui_scale = metrics.scale;
         let mpv = st.mpv_settings.clone();
         let profile_label = active_session
@@ -2907,11 +1235,10 @@ impl Render for SettingsModal {
                                     .child(icon(IconName::Settings, metrics.s(17.), colors::text_secondary()))
                                     .child(
                                         div()
-                                            .font_family(theme::FONT_MONO)
-                                            .text_size(px(metrics.t(13.)))
+                                            .text_size(px(metrics.t(16.)))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(colors::text_primary())
-                                            .child(tr("SETTINGS & PREFERENCES")),
+                                            .child(tr("Settings & preferences")),
                                     )
                                     .when(self.saved_flash, |r| {
                                         r.child(
@@ -2947,7 +1274,7 @@ impl Render for SettingsModal {
                                     .text_size(px(metrics.t(12.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.app_state
                                             .update(cx, |s, cx| s.open_profile_switcher(None, cx));
                                     }))
@@ -2965,7 +1292,7 @@ impl Render for SettingsModal {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .on_hover(|hovered, window, cx| {
+                                    .on_point(|hovered, window, cx| {
                                         transitions::set_target(
                                             "settings-close",
                                             if *hovered { 1.0 } else { 0.0 },
@@ -2974,28 +1301,16 @@ impl Render for SettingsModal {
                                             cx,
                                         );
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.app_state.update(cx, |s, cx| {
                                             s.dismiss_settings_modal(cx);
                                         });
                                     }))
-                                    .child(hover_pill_layer(
-                                        close_t,
-                                        1.5 * ui_scale,
-                                        radii::pill(),
-                                        lerp_hsla(
+                                    .child(hover_pill_layer(close_t, 1.5 * ui_scale, radii::pill(), lerp_hsla(
                                             colors::pill_surface(),
                                             colors::pill_hover(),
                                             close_t,
-                                        ),
-                                        lerp_hsla(
-                                            gpui::Hsla::transparent_black(),
-                                            colors::border_medium(),
-                                            close_t,
-                                        ),
-                                        colors::hover_glow(),
-                                        0.22,
-                                    ))
+                                        )))
                                     .child(icon(
                                         IconName::X,
                                         metrics.s(15.),
@@ -3036,7 +1351,7 @@ impl Render for SettingsModal {
                         div()
                             .id("settings-scroll-body")
                             .flex_1()
-                            .overflow_y_scroll()
+                            .scroll_list()
                             .p(px(metrics.s(24.)))
                             .flex()
                             .flex_col()
@@ -3053,7 +1368,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("PREFERRED AUDIO LANGUAGE")),
+                                                    .child(tr("Preferred audio language")),
                                             )
                                             .child(
                                                 div()
@@ -3091,7 +1406,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("DEFAULT SUBTITLE BEHAVIOR")),
+                                                    .child(tr("Default subtitle behavior")),
                                             )
                                             .child(
                                                 div()
@@ -3113,7 +1428,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("PREFERRED SUBTITLE LANGUAGE")),
+                                                    .child(tr("Preferred subtitle language")),
                                             )
                                             .child(
                                                 div()
@@ -3151,7 +1466,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("INTROS")),
+                                                    .child(tr("Intros")),
                                             )
                                             .child(
                                                 div()
@@ -3180,7 +1495,7 @@ impl Render for SettingsModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(tr("SHOWS WITH THEIR OWN SETTING")),
+                                                        .child(tr("Shows with their own setting")),
                                                 )
                                                 .child(
                                                     div()
@@ -3203,7 +1518,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("NEXT EPISODE")),
+                                                    .child(tr("Next episode")),
                                             )
                                             .child(
                                                 div()
@@ -3231,7 +1546,7 @@ impl Render for SettingsModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(tr("TITLE BAR WHILE WATCHING")),
+                                                        .child(tr("Title bar while watching")),
                                                 )
                                                 .child(
                                                     div()
@@ -3260,7 +1575,7 @@ impl Render for SettingsModal {
                                                         .text_size(px(crate::ui::theme::ft(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(tr("PICTURE-IN-PICTURE")),
+                                                        .child(tr("Picture-in-picture")),
                                                 )
                                                 .child(
                                                     div()
@@ -3288,7 +1603,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("UNIFIED LIBRARY: WATCHED STATE")),
+                                                    .child(tr("Unified library: watched state")),
                                             )
                                             .child(
                                                 div()
@@ -3308,7 +1623,7 @@ impl Render for SettingsModal {
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
-                                                .child(tr("UNIFIED LIBRARY · FAVORITES")))
+                                                .child(tr("Unified library · favorites")))
                                             .child(div().grid().grid_cols(2).gap(px(10.))
                                                 .child(sync_card(SyncChoice::Favorites, true, tr("Sync Across Servers"), tr("Change favorites on every linked server that has this title"), fed_sync_favorites, cx))
                                                 .child(sync_card(SyncChoice::Favorites, false, tr("Each Server Separately"), tr("Change favorites on the selected version’s server"), fed_sync_favorites, cx)))
@@ -3316,7 +1631,7 @@ impl Render for SettingsModal {
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
-                                                .child(tr("UNIFIED LIBRARY · LIBRARY TABS")))
+                                                .child(tr("Unified library · library tabs")))
                                             .child(div().grid().grid_cols(2).gap(px(10.))
                                                 .child(combine_card(CombineChoice::LibrariesByType, false, tr("Same Name Together"), tr("Libraries of one kind and name share a tab"), fed_by_type, cx))
                                                 .child(combine_card(CombineChoice::LibrariesByType, true, tr("Same Kind Together"), tr("Every movie library in one Movies tab, every show library in one Shows tab"), fed_by_type, cx)))
@@ -3324,7 +1639,7 @@ impl Render for SettingsModal {
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(colors::text_muted())
-                                                .child(tr("UNIFIED LIBRARY · COPIES OF A TITLE")))
+                                                .child(tr("Unified library · copies of a title")))
                                             .child(div().grid().grid_cols(2).gap(px(10.))
                                                 .child(combine_card(CombineChoice::BestCopyOnly, false, tr("Every Version"), tr("Pick 4K, 1080p or another server's copy when you play"), fed_best_only, cx))
                                                 .child(combine_card(CombineChoice::BestCopyOnly, true, tr("Best Quality Only"), tr("Only the sharpest copy is offered, then the highest bitrate"), fed_best_only, cx)))
@@ -3363,7 +1678,7 @@ impl Render for SettingsModal {
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::text_muted())
                                                                         .child(trf(
-                                                                            "HOMEPAGE LAYOUT — {}",
+                                                                            "Homepage layout — {}",
                                                                             &[&profile_label.to_uppercase()],
                                                                         )),
                                                                 )
@@ -3393,7 +1708,7 @@ impl Render for SettingsModal {
                                                                     colors::text_primary(),
                                                                     rst_t,
                                                                 ))
-                                                                .on_hover(|hovered, window, cx| {
+                                                                .on_point(|hovered, window, cx| {
                                                                     transitions::set_target(
                                                                         "st-home-reset",
                                                                         if *hovered { 1.0 } else { 0.0 },
@@ -3402,29 +1717,17 @@ impl Render for SettingsModal {
                                                                         cx,
                                                                     );
                                                                 })
-                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                .on_press(cx.listener(|this, _, _, cx| {
                                                                     this.app_state.update(cx, |s, cx| {
                                                                         s.reset_home_prefs(cx);
                                                                     });
                                                                     this.flash_saved(cx);
                                                                 }))
-                                                                .child(hover_pill_layer(
-                                                                    rst_t,
-                                                                    1.5 * ui_scale,
-                                                                    radii::pill(),
-                                                                    lerp_hsla(
+                                                                .child(hover_pill_layer(rst_t, 1.5 * ui_scale, radii::pill(), lerp_hsla(
                                                                         colors::pill_surface(),
                                                                         colors::pill_hover(),
                                                                         rst_t,
-                                                                    ),
-                                                                    lerp_hsla(
-                                                                        colors::border_subtle(),
-                                                                        colors::border_strong(),
-                                                                        rst_t,
-                                                                    ),
-                                                                    colors::hover_glow(),
-                                                                    0.20,
-                                                                ))
+                                                                    )))
                                                                 .child(icon(
                                                                     IconName::RotateCw,
                                                                     metrics.s(11.),
@@ -3454,6 +1757,7 @@ impl Render for SettingsModal {
                                                                 HomeSectionKind::RecentlyAddedShows => "rec-shw",
                                                                 HomeSectionKind::RecentlyAddedAll => "rec-all",
                                                                 HomeSectionKind::NextUpEpisodes => "nextup",
+                                                                HomeSectionKind::GenreShelves => "genres",
                                                             };
                                                             let grip_dot = || {
                                                                 div()
@@ -3615,7 +1919,7 @@ impl Render for SettingsModal {
                                                                                 })
                                                                                 .when(can_up, |d| {
                                                                                     d.cursor(CursorStyle::PointingHand)
-                                                                                        .on_hover(move |hovered, window, cx| {
+                                                                                        .on_point(move |hovered, window, cx| {
                                                                                             transitions::set_target(
                                                                                                 &up_key_h,
                                                                                                 if *hovered { 1.0 } else { 0.0 },
@@ -3624,30 +1928,18 @@ impl Render for SettingsModal {
                                                                                                 cx,
                                                                                             );
                                                                                         })
-                                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                        .on_press(cx.listener(move |this, _, _, cx| {
                                                                                             this.app_state.update(cx, |s, cx| {
                                                                                                 s.move_home_section(idx, -1, cx);
                                                                                             });
                                                                                             this.flash_saved(cx);
                                                                                         }))
                                                                                 })
-                                                                                .child(hover_pill_layer(
-                                                                                    up_t,
-                                                                                    1.2 * ui_scale,
-                                                                                    px(metrics.s(8.)),
-                                                                                    lerp_hsla(
+                                                                                .child(hover_pill_layer(up_t, 1.2 * ui_scale, px(metrics.s(8.)), lerp_hsla(
                                                                                         colors::pill_surface(),
                                                                                         colors::pill_hover(),
                                                                                         up_t,
-                                                                                    ),
-                                                                                    lerp_hsla(
-                                                                                        colors::border_subtle(),
-                                                                                        colors::border_strong(),
-                                                                                        up_t,
-                                                                                    ),
-                                                                                    colors::hover_glow(),
-                                                                                    0.20,
-                                                                                ))
+                                                                                    )))
                                                                                 .child("↑")
                                                                         })
                                                                         .child({
@@ -3675,7 +1967,7 @@ impl Render for SettingsModal {
                                                                                 })
                                                                                 .when(can_down, |d| {
                                                                                     d.cursor(CursorStyle::PointingHand)
-                                                                                        .on_hover(move |hovered, window, cx| {
+                                                                                        .on_point(move |hovered, window, cx| {
                                                                                             transitions::set_target(
                                                                                                 &dn_key_h,
                                                                                                 if *hovered { 1.0 } else { 0.0 },
@@ -3684,30 +1976,18 @@ impl Render for SettingsModal {
                                                                                                 cx,
                                                                                             );
                                                                                         })
-                                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                        .on_press(cx.listener(move |this, _, _, cx| {
                                                                                             this.app_state.update(cx, |s, cx| {
                                                                                                 s.move_home_section(idx, 1, cx);
                                                                                             });
                                                                                             this.flash_saved(cx);
                                                                                         }))
                                                                                 })
-                                                                                .child(hover_pill_layer(
-                                                                                    dn_t,
-                                                                                    1.2 * ui_scale,
-                                                                                    px(metrics.s(8.)),
-                                                                                    lerp_hsla(
+                                                                                .child(hover_pill_layer(dn_t, 1.2 * ui_scale, px(metrics.s(8.)), lerp_hsla(
                                                                                         colors::pill_surface(),
                                                                                         colors::pill_hover(),
                                                                                         dn_t,
-                                                                                    ),
-                                                                                    lerp_hsla(
-                                                                                        colors::border_subtle(),
-                                                                                        colors::border_strong(),
-                                                                                        dn_t,
-                                                                                    ),
-                                                                                    colors::hover_glow(),
-                                                                                    0.20,
-                                                                                ))
+                                                                                    )))
                                                                                 .child("↓")
                                                                         })
                                                                         .child({
@@ -3731,7 +2011,7 @@ impl Render for SettingsModal {
                                                                                 } else {
                                                                                     lerp_hsla(colors::text_muted(), colors::text_primary(), tog_t)
                                                                                 })
-                                                                                .on_hover(move |hovered, window, cx| {
+                                                                                .on_point(move |hovered, window, cx| {
                                                                                     transitions::set_target(
                                                                                         &tog_key_h,
                                                                                         if *hovered { 1.0 } else { 0.0 },
@@ -3740,17 +2020,13 @@ impl Render for SettingsModal {
                                                                                         cx,
                                                                                     );
                                                                                 })
-                                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                .on_press(cx.listener(move |this, _, _, cx| {
                                                                                     this.app_state.update(cx, |s, cx| {
                                                                                         s.set_home_section_enabled(kind, !enabled, cx);
                                                                                     });
                                                                                     this.flash_saved(cx);
                                                                                 }))
-                                                                                .child(hover_pill_layer(
-                                                                                    tog_t,
-                                                                                    1.5 * ui_scale,
-                                                                                    radii::pill(),
-                                                                                    if enabled {
+                                                                                .child(hover_pill_layer(tog_t, 1.5 * ui_scale, radii::pill(), if enabled {
                                                                                         lerp_hsla(
                                                                                             colors::emerald_tint(),
                                                                                             colors::with_alpha(colors::emerald(), 0.21),
@@ -3762,23 +2038,7 @@ impl Render for SettingsModal {
                                                                                             colors::pill_hover(),
                                                                                             tog_t,
                                                                                         )
-                                                                                    },
-                                                                                    if enabled {
-                                                                                        colors::emerald_border()
-                                                                                    } else {
-                                                                                        lerp_hsla(
-                                                                                            colors::border_subtle(),
-                                                                                            colors::border_strong(),
-                                                                                            tog_t,
-                                                                                        )
-                                                                                    },
-                                                                                    if enabled {
-                                                                                        colors::emerald_light()
-                                                                                    } else {
-                                                                                        colors::hover_glow()
-                                                                                    },
-                                                                                    if enabled { 0.28 } else { 0.18 },
-                                                                                ))
+                                                                                    }))
                                                                                 .child(if enabled { tr("Visible") } else { tr("Hidden") })
                                                                         }),
                                                                 )
@@ -3786,7 +2046,7 @@ impl Render for SettingsModal {
                                                 ),
                                         )
                                         .child(self.render_switch_row(
-                                            tr("HOME CARDS"),
+                                            tr("Home cards"),
                                             "st-home-hover-info-tog",
                                             tr("Info on hover"),
                                             tr("Rest the pointer on a Home card to see its synopsis and languages"),
@@ -3798,7 +2058,7 @@ impl Render for SettingsModal {
                                             cx,
                                         ))
                                         .child(self.render_switch_row(
-                                            tr("SHOWS TAB"),
+                                            tr("Shows tab"),
                                             "st-shows-nextup-tog",
                                             tr("Next Up"),
                                             tr("Episodes to watch next, above the shows"),
@@ -3825,7 +2085,7 @@ impl Render for SettingsModal {
                                                                 .text_size(px(metrics.t(12.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::text_muted())
-                                                                .child(tr("DISPLAY RESOLUTION SCALING")),
+                                                                .child(tr("Display resolution scaling")),
                                                         )
                                                         .child(
                                                             div()
@@ -3883,7 +2143,7 @@ impl Render for SettingsModal {
                                                                 .text_size(px(metrics.t(12.)))
                                                                 .font_weight(gpui::FontWeight::BOLD)
                                                                 .text_color(colors::text_muted())
-                                                                .child(tr("FONT SIZE SCALING")),
+                                                                .child(tr("Font size scaling")),
                                                         )
                                                         .child(
                                                             div()
@@ -3939,7 +2199,7 @@ impl Render for SettingsModal {
                                                         .text_size(px(metrics.t(12.)))
                                                         .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(colors::text_muted())
-                                                        .child(tr("HERO HEIGHT & CARD SIZE")),
+                                                        .child(tr("Hero height & card size")),
                                                 )
                                                 .child(
                                                     div()
@@ -3987,8 +2247,6 @@ impl Render for SettingsModal {
                                         )
                                         // 3. Top Bar Collections
                                         .child(self.render_top_bar_collections_section(ui_scale, &metrics, cx))
-                                        // 4. Appearance & Color Scheming
-                                        .child(self.render_appearance_section(ui_scale, &metrics, cx))
                                 }
                                 SettingsTab::Engine => {
                                     let mpv_status = self.mpv_status.clone();
@@ -4002,23 +2260,6 @@ impl Render for SettingsModal {
                                     let mpv_installing = self.mpv_installing;
                                     let mpv_msg = self.mpv_msg.clone();
                                     let mpv_managed_dir = mpv_status.managed_dir.clone();
-
-                                    let app_update = self.app_update.clone();
-                                    let app_checking = self.app_checking;
-                                    let app_installing = self.app_installing;
-                                    let app_msg = self.app_msg.clone();
-                                    let release_url = app_update
-                                        .as_ref()
-                                        .map(|u| u.release_url.clone())
-                                        .unwrap_or_else(|| GITHUB_RELEASES_URL.to_string());
-                                    let can_install_app = app_update
-                                        .as_ref()
-                                        .map(|u| u.update_available && u.asset_download_url.is_some())
-                                        .unwrap_or(false);
-                                    let app_update_tag = app_update
-                                        .as_ref()
-                                        .and_then(|u| u.latest_tag.clone())
-                                        .unwrap_or_default();
 
                                     let libmpv_status = self.libmpv_status.clone();
                                     let libmpv_latest = self.libmpv_latest.clone();
@@ -4054,7 +2295,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(metrics.t(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("PLAYBACK PLAYER MODE")),
+                                                    .child(tr("Playback player mode")),
                                             )
                                             .child(
                                                 div()
@@ -4121,7 +2362,7 @@ impl Render for SettingsModal {
                                                                         .font_weight(gpui::FontWeight::BOLD)
                                                                         .text_color(colors::text_muted())
                                                                         .child(trf(
-                                                                            "INSTALLED SYSTEM PLAYERS ({} FOUND)",
+                                                                            "Installed system players ({} found)",
                                                                             &[&system_players.len()],
                                                                         )),
                                                                 )
@@ -4138,7 +2379,7 @@ impl Render for SettingsModal {
                                                                         .text_size(px(metrics.t(10.5)))
                                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                         .text_color(colors::text_secondary())
-                                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                                        .on_press(cx.listener(|this, _, _, cx| {
                                                                             this.rescan_system_players(cx);
                                                                         }))
                                                                         .child(tr("Rescan")),
@@ -4238,7 +2479,7 @@ impl Render for SettingsModal {
                                                                             .text_size(px(metrics.t(11.)))
                                                                             .font_weight(gpui::FontWeight::BOLD)
                                                                             .text_color(colors::on_accent())
-                                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                            .on_press(cx.listener(|this, _, _, cx| {
                                                                                 this.save_custom_player_path(cx);
                                                                             }))
                                                                             .child(tr("Save Path")),
@@ -4281,7 +2522,7 @@ impl Render for SettingsModal {
                                                                     .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
-                                                                    .child(tr("INBUILT ENGINE (LIBMPV)")),
+                                                                    .child(tr("Inbuilt engine (libmpv)")),
                                                             )
                                                             .child(
                                                                 div()
@@ -4359,7 +2600,7 @@ impl Render for SettingsModal {
                                                                             lib_t,
                                                                         )
                                                                     })
-                                                                    .on_hover(|hovered, window, cx| {
+                                                                    .on_point(|hovered, window, cx| {
                                                                         transitions::set_target(
                                                                             "st-libmpv-install",
                                                                             if *hovered { 1.0 } else { 0.0 },
@@ -4368,26 +2609,14 @@ impl Render for SettingsModal {
                                                                             cx,
                                                                         );
                                                                     })
-                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                    .on_press(cx.listener(|this, _, _, cx| {
                                                                         this.install_or_update_libmpv(cx);
                                                                     }))
-                                                                    .child(hover_pill_layer(
-                                                                        lib_t,
-                                                                        1.5 * ui_scale,
-                                                                        radii::pill(),
-                                                                        if primary_cta {
+                                                                    .child(hover_pill_layer(lib_t, 1.5 * ui_scale, radii::pill(), if primary_cta {
                                                                             colors::accent()
                                                                         } else {
                                                                             lerp_hsla(colors::pill_surface(), colors::pill_hover(), lib_t)
-                                                                        },
-                                                                        if primary_cta {
-                                                                            colors::accent()
-                                                                        } else {
-                                                                            lerp_hsla(colors::border_subtle(), colors::border_strong(), lib_t)
-                                                                        },
-                                                                        colors::hover_glow(),
-                                                                        if primary_cta { 0.30 } else { 0.20 },
-                                                                    ))
+                                                                        }))
                                                                     .child(icon(
                                                                         IconName::CloudDownload,
                                                                         metrics.s(12.),
@@ -4413,7 +2642,7 @@ impl Render for SettingsModal {
                                                                     .text_size(px(metrics.t(11.)))
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .text_color(lerp_hsla(colors::text_secondary(), colors::text_primary(), chk_t))
-                                                                    .on_hover(|hovered, window, cx| {
+                                                                    .on_point(|hovered, window, cx| {
                                                                         transitions::set_target(
                                                                             "st-libmpv-check",
                                                                             if *hovered { 1.0 } else { 0.0 },
@@ -4422,18 +2651,10 @@ impl Render for SettingsModal {
                                                                             cx,
                                                                         );
                                                                     })
-                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                    .on_press(cx.listener(|this, _, _, cx| {
                                                                         this.check_libmpv_update(cx);
                                                                     }))
-                                                                    .child(hover_pill_layer(
-                                                                        chk_t,
-                                                                        1.5 * ui_scale,
-                                                                        radii::pill(),
-                                                                        lerp_hsla(colors::pill_surface(), colors::pill_hover(), chk_t),
-                                                                        lerp_hsla(colors::border_subtle(), colors::border_strong(), chk_t),
-                                                                        colors::hover_glow(),
-                                                                        0.20,
-                                                                    ))
+                                                                    .child(hover_pill_layer(chk_t, 1.5 * ui_scale, radii::pill(), lerp_hsla(colors::pill_surface(), colors::pill_hover(), chk_t)))
                                                                     .child(icon(IconName::RefreshCw, metrics.s(11.), colors::text_muted()))
                                                                     .child(if libmpv_checking { tr("Checking...") } else { tr("Check") })
                                                             }),
@@ -4513,7 +2734,7 @@ impl Render for SettingsModal {
                                                                     .text_size(px(metrics.t(12.)))
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .text_color(colors::text_muted())
-                                                                    .child(tr("MPV CLI PLAYER (EXTERNAL)")),
+                                                                    .child(tr("MPV CLI player (external)")),
                                                             )
                                                             .child(
                                                                 div()
@@ -4608,7 +2829,7 @@ impl Render for SettingsModal {
                                                                             inst_t,
                                                                         )
                                                                     })
-                                                                    .on_hover(|hovered, window, cx| {
+                                                                    .on_point(|hovered, window, cx| {
                                                                         transitions::set_target(
                                                                             "st-mpv-install",
                                                                             if *hovered { 1.0 } else { 0.0 },
@@ -4617,14 +2838,10 @@ impl Render for SettingsModal {
                                                                             cx,
                                                                         );
                                                                     })
-                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                    .on_press(cx.listener(|this, _, _, cx| {
                                                                         this.install_or_update_mpv(cx);
                                                                     }))
-                                                                    .child(hover_pill_layer(
-                                                                        inst_t,
-                                                                        1.5 * ui_scale,
-                                                                        radii::pill(),
-                                                                        if primary_cta {
+                                                                    .child(hover_pill_layer(inst_t, 1.5 * ui_scale, radii::pill(), if primary_cta {
                                                                             lerp_hsla(
                                                                                 colors::accent(),
                                                                                 colors::accent_hover(),
@@ -4636,19 +2853,7 @@ impl Render for SettingsModal {
                                                                                 colors::pill_hover(),
                                                                                 inst_t,
                                                                             )
-                                                                        },
-                                                                        if primary_cta {
-                                                                            colors::accent()
-                                                                        } else {
-                                                                            lerp_hsla(
-                                                                                colors::border_subtle(),
-                                                                                colors::border_strong(),
-                                                                                inst_t,
-                                                                            )
-                                                                        },
-                                                                        colors::hover_glow(),
-                                                                        if primary_cta { 0.30 } else { 0.20 },
-                                                                    ))
+                                                                        }))
                                                                     .child(icon(
                                                                         IconName::CloudDownload,
                                                                         metrics.s(12.),
@@ -4682,7 +2887,7 @@ impl Render for SettingsModal {
                                                                         colors::text_primary(),
                                                                         chk_t,
                                                                     ))
-                                                                    .on_hover(|hovered, window, cx| {
+                                                                    .on_point(|hovered, window, cx| {
                                                                         transitions::set_target(
                                                                             "st-mpv-check",
                                                                             if *hovered { 1.0 } else { 0.0 },
@@ -4691,26 +2896,14 @@ impl Render for SettingsModal {
                                                                             cx,
                                                                         );
                                                                     })
-                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                    .on_press(cx.listener(|this, _, _, cx| {
                                                                         this.check_mpv_update(cx);
                                                                     }))
-                                                                    .child(hover_pill_layer(
-                                                                        chk_t,
-                                                                        1.5 * ui_scale,
-                                                                        radii::pill(),
-                                                                        lerp_hsla(
+                                                                    .child(hover_pill_layer(chk_t, 1.5 * ui_scale, radii::pill(), lerp_hsla(
                                                                             colors::pill_surface(),
                                                                             colors::pill_hover(),
                                                                             chk_t,
-                                                                        ),
-                                                                        lerp_hsla(
-                                                                            colors::border_subtle(),
-                                                                            colors::border_strong(),
-                                                                            chk_t,
-                                                                        ),
-                                                                        colors::hover_glow(),
-                                                                        0.20,
-                                                                    ))
+                                                                        )))
                                                                     .child(icon(
                                                                         IconName::RefreshCw,
                                                                         metrics.s(11.),
@@ -4733,7 +2926,7 @@ impl Render for SettingsModal {
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_center()
-                                                                    .on_hover(|hovered, window, cx| {
+                                                                    .on_point(|hovered, window, cx| {
                                                                         transitions::set_target(
                                                                             "st-mpv-folder",
                                                                             if *hovered { 1.0 } else { 0.0 },
@@ -4742,26 +2935,14 @@ impl Render for SettingsModal {
                                                                             cx,
                                                                         );
                                                                     })
-                                                                    .on_click(move |_, _, _| {
+                                                                    .on_press(move |_, _, _| {
                                                                         let _ = app_updater::open_directory(&dir_open);
                                                                     })
-                                                                    .child(hover_pill_layer(
-                                                                        fld_t,
-                                                                        1.3 * ui_scale,
-                                                                        radii::pill(),
-                                                                        lerp_hsla(
+                                                                    .child(hover_pill_layer(fld_t, 1.3 * ui_scale, radii::pill(), lerp_hsla(
                                                                             colors::pill_surface(),
                                                                             colors::pill_hover(),
                                                                             fld_t,
-                                                                        ),
-                                                                        lerp_hsla(
-                                                                            colors::border_subtle(),
-                                                                            colors::border_strong(),
-                                                                            fld_t,
-                                                                        ),
-                                                                        colors::hover_glow(),
-                                                                        0.18,
-                                                                    ))
+                                                                        )))
                                                                     .child(icon(
                                                                         IconName::FolderTree,
                                                                         metrics.s(12.),
@@ -4821,283 +3002,6 @@ impl Render for SettingsModal {
                                             }),
                                         )
                                     })
-                                    // CrustyFin App Updater calling back to GitHub
-                                    .child(
-                                        div()
-                                            .p(px(metrics.s(16.)))
-                                            .rounded(radii::control())
-                                            .bg(colors::modal_wizard())
-                                            .border_1()
-                                            .border_color(if can_install_app {
-                                                colors::emerald_border()
-                                            } else {
-                                                colors::border_subtle()
-                                            })
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(metrics.s(10.)))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap(px(metrics.s(10.)))
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(metrics.s(8.)))
-                                                            .child(app_logo(metrics.s(22.)))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(metrics.t(12.)))
-                                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(colors::text_muted())
-                                                                    .child(tr("CRUSTYFIN APP UPDATES")),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .px(px(metrics.s(8.)))
-                                                                    .py(px(metrics.s(2.)))
-                                                                    .rounded(radii::pill())
-                                                                    .bg(colors::pill_surface())
-                                                                    .border_1()
-                                                                    .border_color(colors::border_subtle())
-                                                                    .font_family(theme::FONT_MONO)
-                                                                    .text_size(px(metrics.t(10.)))
-                                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(colors::text_primary())
-                                                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_wrap()
-                                                            .items_center()
-                                                            .gap(px(metrics.s(8.)))
-                                                            .when(can_install_app, |r| {
-                                                                let inst_t = transitions::is_hover_animated("st-app-install");
-                                                                let tag = app_update_tag.clone();
-                                                                r.child(
-                                                                    div()
-                                                                        .id("st-app-install")
-                                                                        .relative()
-                                                                        .cursor(CursorStyle::PointingHand)
-                                                                        .px(px(metrics.s(12.)))
-                                                                        .py(px(metrics.s(5.)))
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .gap(px(metrics.s(6.)))
-                                                                        .text_size(px(metrics.t(11.)))
-                                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                                        .text_color(colors::on_accent())
-                                                                        .on_hover(|hovered, window, cx| {
-                                                                            transitions::set_target(
-                                                                                "st-app-install",
-                                                                                if *hovered { 1.0 } else { 0.0 },
-                                                                                170,
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        })
-                                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                                            this.install_app_update(cx);
-                                                                        }))
-                                                                        .child(hover_pill_layer(
-                                                                            inst_t,
-                                                                            1.5 * ui_scale,
-                                                                            radii::pill(),
-                                                                            lerp_hsla(
-                                                                                colors::accent(),
-                                                                                colors::accent_hover(),
-                                                                                inst_t,
-                                                                            ),
-                                                                            colors::accent(),
-                                                                            colors::hover_glow(),
-                                                                            0.30,
-                                                                        ))
-                                                                        .child(icon(IconName::CloudDownload, metrics.s(12.), colors::on_accent()))
-                                                                        .child(if app_installing {
-                                                                            tr("Updating...").to_string()
-                                                                        } else {
-                                                                            trf("Update to {}", &[&tag])
-                                                                        }),
-                                                                )
-                                                            })
-                                                            .child({
-                                                                let chk_t = transitions::is_hover_animated("st-app-check");
-                                                                div()
-                                                                    .id("st-app-check")
-                                                                    .relative()
-                                                                    .cursor(CursorStyle::PointingHand)
-                                                                    .px(px(metrics.s(10.)))
-                                                                    .py(px(metrics.s(5.)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap(px(metrics.s(5.)))
-                                                                    .text_size(px(metrics.t(11.)))
-                                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                                    .text_color(lerp_hsla(
-                                                                        colors::text_secondary(),
-                                                                        colors::text_primary(),
-                                                                        chk_t,
-                                                                    ))
-                                                                    .on_hover(|hovered, window, cx| {
-                                                                        transitions::set_target(
-                                                                            "st-app-check",
-                                                                            if *hovered { 1.0 } else { 0.0 },
-                                                                            170,
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    })
-                                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                                        this.check_app_update(cx);
-                                                                    }))
-                                                                    .child(hover_pill_layer(
-                                                                        chk_t,
-                                                                        1.5 * ui_scale,
-                                                                        radii::pill(),
-                                                                        lerp_hsla(
-                                                                            colors::pill_surface(),
-                                                                            colors::pill_hover(),
-                                                                            chk_t,
-                                                                        ),
-                                                                        lerp_hsla(
-                                                                            colors::border_subtle(),
-                                                                            colors::border_strong(),
-                                                                            chk_t,
-                                                                        ),
-                                                                        colors::hover_glow(),
-                                                                        0.20,
-                                                                    ))
-                                                                    .child(icon(
-                                                                        IconName::RefreshCw,
-                                                                        metrics.s(11.),
-                                                                        lerp_hsla(
-                                                                            colors::text_muted(),
-                                                                            colors::text_primary(),
-                                                                            chk_t,
-                                                                        ),
-                                                                    ))
-                                                                    .child(if app_checking {
-                                                                        tr("Checking...")
-                                                                    } else {
-                                                                        tr("Check GitHub")
-                                                                    })
-                                                            })
-                                                            .child({
-                                                                let lnk_t = transitions::is_hover_animated("st-app-gh-link");
-                                                                let url_open = release_url.clone();
-                                                                div()
-                                                                    .id("st-app-gh-link")
-                                                                    .relative()
-                                                                    .cursor(CursorStyle::PointingHand)
-                                                                    .px(px(metrics.s(10.)))
-                                                                    .py(px(metrics.s(5.)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap(px(metrics.s(5.)))
-                                                                    .text_size(px(metrics.t(11.)))
-                                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                                    .text_color(colors::text_primary())
-                                                                    .on_hover(|hovered, window, cx| {
-                                                                        transitions::set_target(
-                                                                            "st-app-gh-link",
-                                                                            if *hovered { 1.0 } else { 0.0 },
-                                                                            170,
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    })
-                                                                    .on_click(move |_, _, _| {
-                                                                        let _ = app_updater::open_external_url(&url_open);
-                                                                    })
-                                                                    .child(hover_pill_layer(
-                                                                        lnk_t,
-                                                                        1.5 * ui_scale,
-                                                                        radii::pill(),
-                                                                        lerp_hsla(
-                                                                            colors::pill_surface(),
-                                                                            colors::pill_hover(),
-                                                                            lnk_t,
-                                                                        ),
-                                                                        lerp_hsla(
-                                                                            colors::border_subtle(),
-                                                                            colors::border_strong(),
-                                                                            lnk_t,
-                                                                        ),
-                                                                        colors::hover_glow(),
-                                                                        0.20,
-                                                                    ))
-                                                                    .child(tr("GitHub Releases ↗"))
-                                                            }),
-                                                    ),
-                                            )
-                                            .child({
-                                                let (status_txt, status_col) = if let Some((msg, is_err)) = app_msg {
-                                                    (
-                                                        msg,
-                                                        if is_err {
-                                                            colors::red_light()
-                                                        } else {
-                                                            colors::emerald_light()
-                                                        },
-                                                    )
-                                                } else if app_checking {
-                                                    (
-                                                        tr("Checking GitHub Releases (github.com/denindavis01/CrustyFin)...").into(),
-                                                        colors::text_muted(),
-                                                    )
-                                                } else if let Some(u) = &app_update {
-                                                    if let Some(tag) = &u.latest_tag {
-                                                        let date_s = u
-                                                            .published_at
-                                                            .as_deref()
-                                                            .map(|d| format!(" • {}", d))
-                                                            .unwrap_or_default();
-                                                        let asset_s = match (&u.asset_name, u.asset_size_bytes) {
-                                                            (Some(n), Some(b)) => format!(" • {} ({:.1} MB)", n, b as f64 / 1_048_576.0),
-                                                            (Some(n), None) => format!(" • {}", n),
-                                                            _ => String::new(),
-                                                        };
-                                                        if u.update_available {
-                                                            (
-                                                                trf(
-                                                                    "New release {} available (current v{}){}{}",
-                                                                    &[&tag, &u.current_version, &date_s, &asset_s],
-                                                                ),
-                                                                colors::emerald_light(),
-                                                            )
-                                                        } else {
-                                                            (
-                                                                trf(
-                                                                    "Up to date — GitHub latest is {}{}",
-                                                                    &[&tag, &date_s],
-                                                                ),
-                                                                colors::emerald_light(),
-                                                            )
-                                                        }
-                                                    } else {
-                                                        (
-                                                            tr("No GitHub releases found yet.").into(),
-                                                            colors::text_muted(),
-                                                        )
-                                                    }
-                                                } else {
-                                                    (
-                                                        trf("Checks {} on GitHub for new releases.", &[&GITHUB_RELEASES_URL]),
-                                                        colors::text_muted(),
-                                                    )
-                                                };
-                                                div()
-                                                    .text_size(px(metrics.t(11.)))
-                                                    .text_color(status_col)
-                                                    .child(status_txt)
-                                            }),
-                                    )
                                     .child(
                                         div()
                                             .flex()
@@ -5108,7 +3012,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("HARDWARE VIDEO DECODING (--hwdec)")),
+                                                    .child(tr("Hardware video decoding")),
                                             )
                                             .child(
                                                 div()
@@ -5152,7 +3056,7 @@ impl Render for SettingsModal {
                                                     .text_size(px(crate::ui::theme::ft(12.)))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(colors::text_muted())
-                                                    .child(tr("DEMUXER RAM CACHE BUFFER")),
+                                                    .child(tr("Demuxer RAM cache buffer")),
                                             )
                                             .child(
                                                 div()
@@ -5198,7 +3102,7 @@ impl Render for SettingsModal {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.app_state.update(cx, |s, cx| {
                                                     s.mpv_settings.audio_passthrough = !s.mpv_settings.audio_passthrough;
                                                     let _ = s.cache.set_mpv_settings(&s.mpv_settings);
@@ -5242,7 +3146,7 @@ impl Render for SettingsModal {
                                                     } else {
                                                         colors::text_muted()
                                                     })
-                                                    .child(if mpv.audio_passthrough { tr("ENABLED") } else { tr("DISABLED") }),
+                                                    .child(if mpv.audio_passthrough { tr("Enabled") } else { tr("Disabled") }),
                                             ),
                                     )
                                 }
@@ -5419,27 +3323,15 @@ fn settings_tab_btn(
         } else {
             lerp_hsla(colors::text_secondary(), colors::text_primary(), tab_t)
         })
-        .on_hover(move |hovered, window, cx| {
+        .on_point(move |hovered, window, cx| {
             transitions::set_target(id, if *hovered { 1.0 } else { 0.0 }, 170, window, cx);
         })
-        .on_click(on_click)
-        .child(hover_pill_layer(
-            tab_t,
-            1.5 * ui_scale,
-            radii::pill(),
-            if active {
+        .on_press(on_click)
+        .child(hover_pill_layer(tab_t, 1.5 * ui_scale, radii::pill(), if active {
                 colors::accent()
             } else {
                 lerp_hsla(colors::pill_surface(), colors::pill_hover(), tab_t)
-            },
-            if active {
-                colors::accent()
-            } else {
-                lerp_hsla(colors::border_subtle(), colors::border_medium(), tab_t)
-            },
-            colors::hover_glow(),
-            if active { 0.28 } else { 0.20 },
-        ))
+            }))
         .child(icon(
             ic,
             13. * ui_scale,
@@ -5477,7 +3369,7 @@ fn option_pill(
         } else {
             lerp_hsla(colors::text_secondary(), colors::text_primary(), opt_t)
         })
-        .on_hover(move |hovered, window, cx| {
+        .on_point(move |hovered, window, cx| {
             transitions::set_target(
                 key_h.as_ref(),
                 if *hovered { 1.0 } else { 0.0 },
@@ -5486,24 +3378,12 @@ fn option_pill(
                 cx,
             );
         })
-        .on_click(on_click)
-        .child(hover_pill_layer(
-            opt_t,
-            1.5 * ui_scale,
-            radii::pill(),
-            if active {
+        .on_press(on_click)
+        .child(hover_pill_layer(opt_t, 1.5 * ui_scale, radii::pill(), if active {
                 colors::accent()
             } else {
                 lerp_hsla(colors::modal_wizard(), colors::pill_hover(), opt_t)
-            },
-            if active {
-                colors::accent()
-            } else {
-                lerp_hsla(colors::border_subtle(), colors::border_strong(), opt_t)
-            },
-            colors::hover_glow(),
-            if active { 0.26 } else { 0.20 },
-        ))
+            }))
         .child(label.as_ref().to_string())
 }
 
@@ -5764,7 +3644,7 @@ fn series_intro_row(
                 .items_center()
                 .justify_center()
                 .hover(|s| s.bg(colors::red_tint()))
-                .on_click(cx.listener(set_choice(series_id, None)))
+                .on_press(cx.listener(set_choice(series_id, None)))
                 .child(icon(IconName::Trash2, 13., colors::red_light())),
         )
 }
@@ -5788,7 +3668,7 @@ fn choice_card(
         .flex()
         .flex_col()
         .gap(px(4.))
-        .on_hover(move |hovered, window, cx| {
+        .on_point(move |hovered, window, cx| {
             transitions::set_target(
                 &card_id_h,
                 if *hovered { 1.0 } else { 0.0 },
@@ -5797,24 +3677,12 @@ fn choice_card(
                 cx,
             );
         })
-        .on_click(on_click)
-        .child(hover_pill_layer(
-            card_t,
-            2.0,
-            radii::control(),
-            if active {
+        .on_press(on_click)
+        .child(hover_pill_layer(card_t, 2.0, radii::control(), if active {
                 colors::accent_tint()
             } else {
                 lerp_hsla(colors::modal_wizard(), colors::pill_surface(), card_t)
-            },
-            if active {
-                colors::accent_border()
-            } else {
-                lerp_hsla(colors::border_subtle(), colors::border_medium(), card_t)
-            },
-            colors::hover_glow(),
-            if active { 0.24 } else { 0.18 },
-        ))
+            }))
         .child(
             div()
                 .text_size(px(crate::ui::theme::ft(13.)))

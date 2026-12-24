@@ -1,5 +1,6 @@
 //! Breadcrumb trails: where a page sits, with a link up to each level above it.
 
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use std::rc::Rc;
 
@@ -81,7 +82,7 @@ pub fn breadcrumbs(
         .text_size(px(text_px))
         .font_weight(gpui::FontWeight::BOLD)
         .children(crumbs.into_iter().enumerate().map(move |(i, crumb)| {
-            let label = crumb.label.to_uppercase();
+            let label = crumb.label.clone();
             let level = match crumb.action {
                 Some(action) => {
                     let key = format!("{id}-{i}");
@@ -91,7 +92,7 @@ pub fn breadcrumbs(
                         .id(SharedString::from(key))
                         .cursor(CursorStyle::PointingHand)
                         .text_color(lerp_hsla(link, hover, t))
-                        .on_hover(move |hovered, window, cx| {
+                        .on_point(move |hovered, window, cx| {
                             transitions::set_target(
                                 &hover_key,
                                 if *hovered { 1.0 } else { 0.0 },
@@ -100,7 +101,7 @@ pub fn breadcrumbs(
                                 cx,
                             );
                         })
-                        .on_click(move |_, window, cx| {
+                        .on_press(move |_, window, cx| {
                             cx.stop_propagation();
                             action(window, cx);
                         })

@@ -31,16 +31,13 @@ impl AssetSource for EmbeddedAssets {
 
 pub fn load_bundled_fonts(cx: &mut gpui::App) {
     let font_paths = [
-        "fonts/Outfit-400.ttf",
-        "fonts/Outfit-500.ttf",
-        "fonts/Outfit-600.ttf",
-        "fonts/Outfit-700.ttf",
-        "fonts/Outfit-800.ttf",
-        "fonts/Outfit-900.ttf",
-        "fonts/JetBrainsMono-400.ttf",
-        "fonts/JetBrainsMono-500.ttf",
-        "fonts/JetBrainsMono-700.ttf",
-        "fonts/JetBrainsMono-800.ttf",
+        "fonts/Archivo-400.ttf",
+        "fonts/Archivo-500.ttf",
+        "fonts/Archivo-600.ttf",
+        "fonts/Archivo-700.ttf",
+        "fonts/Archivo-800.ttf",
+        "fonts/ArchivoTitulo-800.ttf",
+        "fonts/PermanentMarker-400.ttf",
     ];
     let mut fonts = Vec::new();
     for path in font_paths {

@@ -1,107 +1,53 @@
-# CrustyFin — Native Jellyfin Desktop Player Specification & Design Guidelines
+# Autoflix: guia de identidade
 
-> **Client:** CrustyFin — High-Performance Native Jellyfin Desktop Client  
-> **Philosophy:** Blistering speed, keyboard/controller-first spatial navigation, zero-copy MPV playback engine, aggressive local caching, and playful neo-minimalist visual precision.  
-> **Aesthetic System:** Neo-Minimalist High-Contrast Dark Mode (`#0D0D0F` / `#17171A`) with Lime Chartreuse (`#A3E635`) and Tangerine Orange (`#F97316`) accents.
+Referência visual: `../identidade/maquete-5.html` (abrir no navegador; setas, Enter, Espaço, Esc).
 
----
+## Ideia
+Uma locadora dos anos 90, usada do sofá com teclado. O filme em foco manda no ambiente; a interface
+é o que foi colado por cima dele: etiqueta âmbar impressa, fita crepe e marcador.
 
-## 1. Visual Vibe & Aesthetic System
+## Regras
+- Todo elemento tem motivo. Sem brilho, vidro fosco, pílulas, gradiente decorativo ou rótulo em maiúsculas.
+- Âmbar é a única cor da marca: etiqueta, item em foco, progresso. As cores de gênero só aparecem nas fitas.
+- Foco nunca é contorno em volta de botão: o botão em foco fica preenchido, a fita desliza e cresce,
+  a capa sobe de tamanho com borda âmbar e as outras escurecem. Em diálogos e nos menus do player, onde
+  âmbar já marca a opção escolhida, o foco é uma borda branca.
+- Tudo é alcançável por setas, Enter, Esc e Espaço.
+- Texto com contraste de 4,5:1 ou mais; controles 3:1; alvo de 24 px ou mais.
+- Um visual só, escuro. Sem temas nem modo claro.
 
-### 1.1 Atmosphere & Philosophy
-CrustyFin is built for dedicated media playback on desktop. It eliminates web-player lag and bloated Electron interfaces by combining:
-- A high-contrast near-black canvas (`#0D0D0F`).
-- Card surfaces with dark charcoal backgrounds (`#17171A`) and `24px` (`rounded-3xl`) corner radii.
-- Crisp `1px` translucent borders (`border border-white/10`).
-- Tactile, GPU-accelerated micro-interactions (`hover:scale-[1.01]`).
+## Cores
+| Papel | Valor |
+|---|---|
+| Fundo | `#0F0F10` |
+| Texto | `#F4F4F2` |
+| Texto secundário | `#C2C2BF` |
+| Âmbar | `#FFB000` |
+| Tinta sobre âmbar | `#111111` |
+| Animação, Comédia, Ficção | `#6FB1DC`, `#E79BBD`, `#74BF8E` |
+| Fantasia, Terror, Ação | `#AE9BE0`, `#E2735F`, `#D9D6C8` |
 
-### 1.2 Color Calibration for Jellyfin Playback
+## Letras
+- **Archivo**: tudo. Larga (112%) e peso 800 nos títulos; peso 450 a 650 no resto.
+- **Permanent Marker**: só o que alguém teria escrito à mão, ou seja, fitas de gênero e os valores da etiqueta.
 
-| Token | Hex / Value | Semantic Role in Jellyfin Player |
-|---|---|---|
-| `--color-canvas` | `#0D0D0F` | Deep dark void base canvas (pure near-black, zero OLED smearing) |
-| `--color-surface` | `#17171A` | Charcoal card surfaces, modals, player OSD panels (`rounded-3xl` / 24px) |
-| `--color-surface-hover` | `#222226` | Card hover & active focused elevated surface |
-| `--color-border-subtle` | `rgba(255, 255, 255, 0.10)` | Crisp `border border-white/10` card outlines and divider rules |
-| `--color-accent-lime` | `#A3E635` / `#BEF264` | **"Direct Stream / Watched"** — Direct play indicator, watched checkmark badge, volume/progress seekbar fill |
-| `--color-accent-orange`| `#F97316` / `#FB923C` | **"In-Progress / Resume"** — Time left badge (`14m left`), resume prompt, favorites highlight |
-| `--color-neutral-bright`| `#FFFFFF` | Primary titles, hero "Play with MPV" button, active navigation pills |
-| `--color-text-muted` | `#71717A` (`zinc-500`) | Secondary labels, audio/video specs, timestamp numbers |
-| `--color-text-subtle` | `#A1A1AA` (`zinc-400`) | Overview synopsis, season metadata, profile handles |
+## Formas
+Cantos de 3 a 4 px. Fita crepe lisa, com as pontas rasgadas e leve inclinação, sempre igual para o mesmo gênero.
 
-### 1.3 Typography System
-- **Section Headers & Titles:** Bold, condensed uppercase sans-serif (`font-black tracking-wider uppercase`).
-- **Media Titles:** Heavy geometric sans-serif (`font-extrabold text-2xl sm:text-3xl`).
-- **Badges & Numbers:** Monospace tabular numbers for runtimes, progress percentages, and chapter timecodes.
+## Telas
+- **Início**: etiqueta com o que está em andamento (cena à esquerda, âmbar à direita), depois as fileiras,
+  com o nome à esquerda. Mudar a capa em foco em "Continuar assistindo" troca a etiqueta.
+- **Filmes e Séries**: fitas de gênero à esquerda filtram a grade de quatro colunas.
+- **Ficha**: verso da caixa, com capa grande, etiqueta com o título, sinopse e tabela de dados.
+- **Importar**: formulário à esquerda, fila à direita; a etiqueta se enche de âmbar conforme baixa.
+- **Player**: limpo tocando; ao pausar, a etiqueta é colada na tela com tempo restante e hora do fim.
+- **Navegação**: barra lateral fina que abre com os nomes.
 
----
+## Movimento
+Foco responde em até 220 ms; troca de tela em 420 ms; ambiente em 900 ms. Ao abrir a ficha, a faixa do
+título se desenrola e o resto entra em seguida. Quem pede menos movimento no sistema não vê animação.
 
-## 2. Jellyfin Desktop Layout Architecture
+## Vocabulário
+"Acabaram de chegar", "Rebobinar" (recomeçar). O resto em português direto.
 
-```
-+----+-----------------------------------------------------------------------------+
-|    | [ Discover ] [ Movies ] [ TV Shows ] [ Live TV ]  (O)    10.0.0.5  Bogdan (2) |
-|    +-----------------------------------------------------------------------------+
-|    | FEATURED SPOTLIGHT BANNER                                                   |
-| [H]| +-------------------------------------------------------------------------+ |
-|    | | [DIRECT STREAM] [RESUME 14M LEFT] [4K HDR] [FLAC 5.1]                   | |
-| [M]| | CYBERPUNK: EDGERUNNERS • S01 E04                                        | |
-|    | | LUCKY YOU                                                               | |
-| [T]| | [ ▶ Play with MPV ] [ + Watchlist ] [ ⓘ Details ]                       | |
-|    | +-------------------------------------------------------------------------+ |
-| [F]| CONTINUE WATCHING                                                           |
-|    | +----------------+ +----------------+ +----------------+ +----------------+ |
-| [S]| | Edgerunners    | | Severance      | | Dune: Part Two | | Arcane         | |
-|    | | [=== 58% ===]  | | [=== 62% ===]  | | [=== 42% ===]  | | [=== 28% ===]  | |
-| [+] | +----------------+ +----------------+ +----------------+ +----------------+ |
-|    | MEDIA LIBRARY                                                               |
-|    | [Blade Runner] [Interstellar] [The Last of Us] [Alien] [Shogun] [Oppenheimer]|
-+----+-----------------------------------------------------------------------------+
-```
-
-### 2.1 Leftmost Floating Dock / Icon Sidebar
-1. **Top Monogram:** High-contrast white rounded pill containing CrustyFin stylized mark.
-2. **Media Navigation Stack:**
-   - **Home (⌂):** Combined library spotlight & in-progress shelf.
-   - **Movies (🎬):** Dedicated movies library.
-   - **TV Shows (📺):** Episodic series, seasons, and unwatched episodes.
-   - **Favorites (♥):** Pinned and starred media.
-   - **Settings (⚙):** MPV engine preferences, hardware decoders, cache buffer size.
-3. **Bottom Action Button (+):** Add server, switch Jellyfin instances, or switch user profiles.
-
-### 2.2 Top Navigation & Server Connectivity
-- **Left Library Filter Pills:** `Discover`, `Movies`, `TV Shows`, `Live TV`, and search icon button.
-- **Right Status Section:** Live server endpoint indicator (`10.0.0.5:8096`), controller gamepad indicator, and user profile badge.
-
-### 2.3 Hero Spotlight Media Banner
-- Cinematic wide backdrop with gradient edge fade.
-- High-contrast badges:
-  - Lime Green `#A3E635` Direct Stream badge.
-  - Tangerine Orange `#F97316` Resume badge with remaining runtime.
-  - Neutral White resolution and codec pills (`4K HDR`, `TrueHD Atmos`, `TV-MA`).
-- Direct action button: `▶ Play with MPV` triggering zero-latency native player launch.
-
-### 2.4 Continue Watching Shelf
-- Self-contained `rounded-3xl` cards (`#17171A`) with 16:9 episode thumbnails.
-- Embedded progress bar with `#A3E635` Lime accent fill.
-- Micro status pills: remaining minutes in Orange, percentage watched in dark frosted pill.
-
-### 2.5 Media Library Catalog Grid
-- Poster cards with `2/3` aspect ratio and `rounded-2xl` art frames.
-- Watched checkmark badges in Lime `#A3E635` and favorite hearts in Orange `#F97316`.
-- Instant spatial focus ring for gamepad/keyboard navigation.
-
-### 2.6 Dedicated MPV Engine Player Overlay
-- Zero-copy hardware video decoder (`D3D11VA` / `NVDEC` / `VAAPI`).
-- Real-time pre-buffered RAM cache status bar.
-- Streamlined transport controls: 10-second jumps, chapter seekbar with cached chunk indicators, audio stream switcher (TrueHD Atmos, EAC-3 5.1), and subtitle switcher (ASS / SDH).
-- Fullscreen toggle and keyboard shortcuts HUD.
-
----
-
-## 3. Motion Philosophy & Emil Kowalski Principles
-
-- **0ms High-Frequency Navigation:** Keyboard arrow and controller D-pad focus shifts happen instantly with zero lag.
-- **GPU-Only Transforms:** Transitions use hardware-accelerated `transform` and `opacity` exclusively.
-- **Tactile Hover:** Subtitle scale `hover:scale-[1.01]` to `hover:scale-[1.02]`.
-- **Spring Entrance:** Modals and player overlay use smooth damped springs (`stiffness: 260, damping: 24`).
+Baseado no CrustyFin (MIT).

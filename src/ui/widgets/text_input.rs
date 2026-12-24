@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::ui::key_nav::KeyNav;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
@@ -45,6 +46,17 @@ actions!(
 );
 
 pub const KEY_CONTEXT: &str = "CrustyTextInput";
+const EMPTY_CONTEXT: &str = "empty";
+
+/// Whether some text field has the keyboard.
+pub fn is_focused(window: &gpui::Window) -> bool {
+    window.context_stack().iter().any(|c| c.contains(KEY_CONTEXT))
+}
+
+/// The same, for a field with nothing typed in it.
+pub fn is_focused_empty(window: &gpui::Window) -> bool {
+    window.context_stack().iter().any(|c| c.contains(EMPTY_CONTEXT))
+}
 
 #[derive(Clone, Debug)]
 pub struct TextInputMenuRequest {
@@ -149,6 +161,8 @@ pub struct TextInput {
     is_password: bool,
     monospace: bool,
     centered: bool,
+    /// The keyboard starts here when the page opens.
+    first: bool,
     text_size: Pixels,
     text_color: Hsla,
     placeholder_color: Hsla,
@@ -174,7 +188,8 @@ impl TextInput {
             is_password: false,
             monospace: false,
             centered: false,
-            text_size: px(14.),
+            first: false,
+            text_size: px(theme::ft(17.)),
             text_color: theme::colors::text_primary(),
             placeholder_color: theme::colors::text_subtle(),
             selection_color: rgba(0xFFFFFF38).into(),
@@ -207,6 +222,11 @@ impl TextInput {
 
     pub fn centered(mut self, centered: bool) -> Self {
         self.centered = centered;
+        self
+    }
+
+    pub fn first(mut self) -> Self {
+        self.first = true;
         self
     }
 
@@ -805,7 +825,10 @@ impl Focusable for TextInput {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_handle.is_focused(window) {
+            crate::ui::key_nav::typing();
+        }
         let id = ElementId::Name(format!("text-input-{:?}", cx.entity_id()).into());
         div()
             .id(id)
@@ -813,9 +836,31 @@ impl Render for TextInput {
             .items_center()
             .w_full()
             .h_full()
+            .relative()
             .overflow_hidden()
-            .key_context(KEY_CONTEXT)
+            .key_context({
+                let mut context = gpui::KeyContext::default();
+                context.add(KEY_CONTEXT);
+                if self.content.is_empty() {
+                    context.add(EMPTY_CONTEXT);
+                }
+                context
+            })
             .track_focus(&self.focus_handle)
+            .map(|d| {
+                let focus = self.focus_handle.clone();
+                let press = move |_: &gpui::ClickEvent, window: &mut Window, _: &mut App| window.focus(&focus);
+                if self.first { d.on_press_first(press) } else { d.on_press(press) }
+            })
+            // The arrow keys come here to type.
+            .on_point({
+                let focus = self.focus_handle.clone();
+                move |on, window, _| {
+                    if *on && crate::ui::key_nav::active() {
+                        window.focus(&focus);
+                    }
+                }
+            })
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))

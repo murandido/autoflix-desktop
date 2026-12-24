@@ -1,7 +1,8 @@
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Entity, IntoElement, ObjectFit, SharedString,
-    SharedUri, Window, div, img, prelude::*, px,
+    SharedUri, Window, div, img, prelude::*, 
 };
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::collections::HashSet;
@@ -13,7 +14,8 @@ use crate::backend::{
     normalizer::normalize_server_url,
 };
 use crate::ui::app_state::{ActiveModal, CrustyFinState};
-use crate::ui::icons::{IconName, icon, spinner};
+use super::{icon, px, spinner};
+use crate::ui::icons::IconName;
 use crate::ui::theme::{self, colors, radii};
 use crate::ui::widgets::text_input::TextInput;
 
@@ -404,7 +406,7 @@ impl Render for EditImagesModal {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_press(cx.listener(|this, _, _, cx| {
                                                     this.view = EditImagesView::Overview;
                                                     cx.notify();
                                                 }))
@@ -449,7 +451,7 @@ impl Render for EditImagesModal {
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_secondary())
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_press(cx.listener(|this, _, _, cx| {
                                                     let iid = this.item_id.clone();
                                                     let iname = this.item_name.clone();
                                                     this.app_state.update(cx, |s, cx| {
@@ -485,7 +487,7 @@ impl Render for EditImagesModal {
                                                 .text_size(px(crate::ui::theme::ft(12.)))
                                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                                 .text_color(colors::on_accent())
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_press(cx.listener(|this, _, _, cx| {
                                                     this.open_search_for("Primary", cx);
                                                 }))
                                                 .child(icon(IconName::Search, 13., colors::on_accent()))
@@ -503,7 +505,7 @@ impl Render for EditImagesModal {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_press(cx.listener(|this, _, _, cx| {
                                                 this.app_state.update(cx, |s, cx| {
                                                     s.active_modal = None;
                                                     cx.notify();
@@ -556,7 +558,7 @@ impl Render for EditImagesModal {
                                         .text_size(px(crate::ui::theme::ft(12.)))
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(colors::on_accent())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_press(cx.listener(move |this, _, _, cx| {
                                             let raw_url = this.url_input.read(cx).text().trim().to_string();
                                             match crate::backend::normalizer::validate_remote_image_url(&raw_url) {
                                                 Ok(valid_url) => {
@@ -580,7 +582,7 @@ impl Render for EditImagesModal {
                                         .py(px(7.))
                                         .text_size(px(crate::ui::theme::ft(12.)))
                                         .text_color(colors::text_muted())
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_press(cx.listener(|this, _, _, cx| {
                                             this.url_prompt_type = None;
                                             cx.notify();
                                         }))
@@ -592,7 +594,7 @@ impl Render for EditImagesModal {
                         div()
                             .id("ei-scroll")
                             .flex_1()
-                            .overflow_y_scroll()
+                            .scroll_list()
                             .p(px(24.))
                             .map(|body| match self.view {
                                 EditImagesView::Overview => body.child(self.render_overview(cx)),
@@ -657,7 +659,7 @@ impl EditImagesModal {
                             .text_size(px(crate::ui::theme::ft(12.)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(colors::text_muted())
-                            .child(tr("STANDARD ARTWORK")),
+                            .child(tr("Standard artwork")),
                     )
                     .child(
                         div()
@@ -728,7 +730,7 @@ impl EditImagesModal {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                            .on_press(cx.listener(move |this, _, _, cx| {
                                                                 this.open_search_for(&itype_s, cx);
                                                             }))
                                                             .child(icon(IconName::Search, 13., colors::text_primary())),
@@ -743,7 +745,7 @@ impl EditImagesModal {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                            .on_press(cx.listener(move |this, _, _, cx| {
                                                                 this.delete_local_image(itype_d.clone(), idx_d, cx);
                                                             }))
                                                             .child(icon(IconName::Trash2, 13., colors::red_light())),
@@ -770,7 +772,7 @@ impl EditImagesModal {
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(colors::text_muted())
-                                    .child(trf("BACKDROPS ({})", &[&backdrops.len()])),
+                                    .child(trf("Backdrops ({})", &[&backdrops.len()])),
                             )
                             .child(
                                 div()
@@ -785,7 +787,7 @@ impl EditImagesModal {
                                     .text_size(px(crate::ui::theme::ft(11.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.open_search_for("Backdrop", cx);
                                     }))
                                     .child(tr("+ Add Backdrop")),
@@ -849,7 +851,7 @@ impl EditImagesModal {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                    .on_press(cx.listener(move |this, _, _, cx| {
                                                         this.delete_local_image("Backdrop".into(), Some(b_idx), cx);
                                                     }))
                                                     .child(icon(IconName::Trash2, 12., colors::red_light())),
@@ -902,7 +904,7 @@ impl EditImagesModal {
                                     .text_size(px(crate::ui::theme::ft(11.)))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         this.open_search_for(&ts, cx);
                                     }))
                                     .child(image_type_label(t))
@@ -933,7 +935,7 @@ impl EditImagesModal {
                             } else {
                                 colors::text_secondary()
                             })
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.include_all_languages = !this.include_all_languages;
                                 this.fetch_remote(cx);
                             }))
@@ -1059,7 +1061,7 @@ impl EditImagesModal {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                    .on_press(cx.listener(move |this, _, _, cx| {
                                                         if !is_dl {
                                                             this.download_image(
                                                                 itype.clone(),
@@ -1112,7 +1114,7 @@ impl EditImagesModal {
                                     .text_size(px(crate::ui::theme::ft(12.)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(colors::text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.remote_visible = this.remote_visible.saturating_add(REMOTE_PAGE);
                                         cx.notify();
                                     }))
@@ -1145,7 +1147,7 @@ impl EditImagesModal {
                 .text_size(px(crate::ui::theme::ft(11.)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
-                .on_click(cx.listener(move |this, _, _, cx| this.set_remote_sort(sort, cx)))
+                .on_press(cx.listener(move |this, _, _, cx| this.set_remote_sort(sort, cx)))
                 .child(label)
         };
 
@@ -1256,7 +1258,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
                         .text_size(px(crate::ui::theme::ft(11.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_primary())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.open_search_for(itype, cx);
                         }))
                         .child(tr("Search")),
@@ -1274,7 +1276,7 @@ fn missing_art_slot(itype: &'static str, cx: &mut Context<EditImagesModal>) -> i
                         .text_size(px(crate::ui::theme::ft(11.)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(colors::text_secondary())
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_press(cx.listener(move |this, _, window, cx| {
                             this.url_prompt_type = Some(itype.into());
                             this.url_input.update(cx, |i, cx| {
                                 i.clear(cx);

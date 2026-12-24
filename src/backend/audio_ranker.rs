@@ -16,6 +16,7 @@ pub fn normalize_language_code(raw: &str) -> String {
     match lower.as_str() {
         "en" | "eng" | "english" => "eng".to_string(),
         "ja" | "jpn" | "japanese" => "jpn".to_string(),
+        "pt" | "por" | "pob" | "pt-br" | "pt-pt" | "portuguese" => "por".to_string(),
         "fr" | "fre" | "fra" | "french" => "fre".to_string(),
         "es" | "spa" | "spanish" => "spa".to_string(),
         "de" | "ger" | "deu" | "german" => "ger".to_string(),
@@ -48,7 +49,9 @@ pub fn known_native_language_codes(item: &MediaItem) -> Vec<String> {
     let locations = item.production_locations.as_deref().unwrap_or(&[]);
     for loc in locations {
         let loc_l = loc.to_lowercase();
-        if loc_l.contains("japan") {
+        if loc_l.contains("brazil") || loc_l.contains("portugal") {
+            codes.push("por".to_string());
+        } else if loc_l.contains("japan") {
             codes.push("jpn".to_string());
         } else if loc_l.contains("france") {
             codes.push("fre".to_string());
@@ -237,6 +240,7 @@ pub fn get_mpv_audio_lang_arg(pref_lang: &str) -> &'static str {
     match normalize_language_code(pref_lang).as_str() {
         "eng" => "eng,en",
         "jpn" => "jpn,ja,eng,en",
+        "por" => "por,pt-BR,pob,pt,eng,en",
         "fre" => "fre,fra,fr,eng,en",
         "spa" => "spa,es,eng,en",
         "ger" => "ger,deu,de,eng,en",

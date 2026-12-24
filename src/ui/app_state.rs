@@ -16,11 +16,11 @@ use crate::backend::{
         JellyfinService, PlaybackReportMeta, PlaybackSessionReporter, effective_playback_stop_secs,
     },
     models::{
-        CastMember, ColorSchemeMode, CustomThemeSpec, FederationSettings, FontScaleMode, HERO_HEIGHT_PCT_MAX,
+        CastMember, FederationSettings, FontScaleMode, HERO_HEIGHT_PCT_MAX,
         HERO_HEIGHT_PCT_MIN, HiddenNextUp,
-        HomeSectionKind, InterfaceFontMode, JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
+        HomeSectionKind, JellyfinPublicUser, JellyfinServer, JellyfinSession, LibraryView, LiveStreamInfo,
         LiveTvChannel, MediaItem, MpvEngineSettings, MusicArtist, MusicGenreItem,
-        PipPlacement, PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, ThemePreferences, UiScaleMode,
+        PipPlacement, PlaybackEngineMode, SeasonItem, SubtitleStyleSettings, UiScaleMode,
         UserHomePreferences, UserMediaPreferences,
     },
     mpv_runner,
@@ -35,7 +35,6 @@ use crate::ui::widgets::text_input::TextInputMenuRequest;
 mod federation;
 pub use federation::{FederatedEndpointState, PoolView};
 mod home_rows;
-pub use home_rows::HomeRow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MusicRepeatMode {
@@ -87,6 +86,38 @@ pub struct NavHistoryEntry {
     pub selected_season_id: Option<String>,
     pub music_sub_view: MusicSubView,
     pub music_drill: Option<MusicDrillSnapshot>,
+}
+
+/// The pages that list a library's covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catalog {
+    Movies,
+    Shows,
+    Custom,
+}
+
+impl Catalog {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Movies => "movies",
+            Self::Shows => "shows",
+            Self::Custom => "collection",
+        }
+    }
+}
+
+/// What such a page shows, and in what order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogView {
+    pub filter: CatalogFilterMode,
+    pub sort: CatalogSortBy,
+    pub genre: Option<String>,
+}
+
+impl Default for CatalogView {
+    fn default() -> Self {
+        Self { filter: CatalogFilterMode::All, sort: CatalogSortBy::TitleAsc, genre: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +201,9 @@ impl MusicSubView {
     }
 }
 
+/// `active_view_id` for the Import page, which is no library of the server.
+pub const IMPORT_VIEW: &str = "import";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewCategory {
     Home,
@@ -179,6 +213,8 @@ pub enum ViewCategory {
     Music,
     Playlists,
     LiveTv,
+    /// Adding titles from links.
+    Import,
     Other,
 }
 
@@ -190,7 +226,6 @@ pub enum ActiveModal {
     Settings(SettingsTab),
     QuickSearch,
     ServerDashboard,
-    Import,
     /// `origin`: the server the item is on (`None` for the signed-in server).
     EditImages {
         item_id: String,
@@ -328,8 +363,6 @@ pub struct CrustyFinState {
     pub mpv_settings: MpvEngineSettings,
     pub subtitle_settings: SubtitleStyleSettings,
     pub home_prefs: UserHomePreferences,
-    pub theme_prefs: ThemePreferences,
-    pub system_is_light: bool,
 
     // Navigation
     pub library_views: Vec<LibraryView>,
@@ -345,10 +378,7 @@ pub struct CrustyFinState {
     pub selected_source: Option<SourceKey>,
     pub selected_audio_stream_index: Option<i32>,
     pub selected_subtitle_stream_index: Option<Option<i32>>, // None = auto, Some(None) = off, Some(Some(idx)) = explicit
-    pub details_more_menu_open: bool,
-    pub details_show_season_posters: bool,
-    pub details_season_dropdown_open: bool,
-    pub open_sort_dropdown: Option<&'static str>,
+    pub open_sort_dropdown: Option<Catalog>,
     pub details_episode_search: String,
     pub details_episodes_unwatched_only: bool,
     pub details_episode_chunk: Option<usize>,
@@ -357,17 +387,15 @@ pub struct CrustyFinState {
 
     // Home / Catalog state
     pub content_generation: u64,
-    pub launch_seed: u64,
     pub is_loading_content: bool,
-    pub hero_items: Vec<MediaItem>,
-    pub hero_index: usize,
-    pub prev_hero_index: Option<usize>,
-    pub hero_transition_epoch: u64,
-    /// When the hero last changed slide, for its change animations.
-    pub hero_changed_at: Option<std::time::Instant>,
-    pub hero_elapsed_ms: u64,
-    pub hero_hover_mask: u8,
-    pub hero_hovered: bool,
+    /// The film on Home's label once a cover in "Continue Watching" was chosen.
+    pub home_label: Option<MediaItem>,
+    pub home_label_changed_at: Option<std::time::Instant>,
+    /// The chosen cover, and the shelf it is on.
+    pub shelf_focus: Option<(&'static str, MediaItem)>,
+    /// The cover the room takes its colours from.
+    pub ambient_cover: String,
+    shelf_focus_epoch: u64,
     pub continue_watching: Vec<MediaItem>,
     pub next_up_shows: Vec<MediaItem>,
     pub recently_added: Vec<MediaItem>,
@@ -388,18 +416,11 @@ pub struct CrustyFinState {
     pub library_loading: HashSet<String>,
 
     // Catalog filter state (Movies, Shows & Custom Collections)
-    pub movies_filter: CatalogFilterMode,
-    pub movies_sort: CatalogSortBy,
-    pub movies_genre: Option<String>,
-    pub movies_visible_limit: usize,
-    pub shows_filter: CatalogFilterMode,
-    pub shows_sort: CatalogSortBy,
-    pub shows_genre: Option<String>,
-    pub shows_visible_limit: usize,
-    pub custom_filter: CatalogFilterMode,
-    pub custom_sort: CatalogSortBy,
-    pub custom_genre: Option<String>,
-    pub custom_visible_limit: usize,
+    catalog_views: [CatalogView; 3],
+    pub catalog_changed_at: Option<std::time::Instant>,
+    genre_epoch: u64,
+    /// When the details page was opened, for what moves as it arrives.
+    pub details_opened_at: Option<std::time::Instant>,
     pub youtube_search: String,
 
     // Music Catalog state
@@ -493,15 +514,9 @@ impl CrustyFinState {
         let mpv_settings = cache.get_mpv_settings();
         let pip_placement = cache.get_pip_placement();
         let subtitle_settings = cache.get_subtitle_settings();
-        let theme_prefs = cache.get_theme_preferences();
         let federation_settings = FederationSettings::default();
-        crate::ui::theme::apply_theme_preferences(&theme_prefs, false);
         crate::ui::theme::set_active_font_scale(home_prefs.font_scale.factor());
 
-        let launch_seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0xCAFEBABE);
 
         let initial_modal = if saved_servers.is_empty() {
             Some(ActiveModal::StartupWizard)
@@ -538,8 +553,6 @@ impl CrustyFinState {
             mpv_settings,
             subtitle_settings,
             home_prefs,
-            theme_prefs,
-            system_is_light: false,
             library_views: Vec::new(),
             active_view_id: "home".to_string(),
             selected_media_for_details: None,
@@ -552,9 +565,6 @@ impl CrustyFinState {
             selected_source: None,
             selected_audio_stream_index: None,
             selected_subtitle_stream_index: None,
-            details_more_menu_open: false,
-            details_show_season_posters: false,
-            details_season_dropdown_open: false,
             open_sort_dropdown: None,
             details_episode_search: String::new(),
             details_episodes_unwatched_only: false,
@@ -562,16 +572,12 @@ impl CrustyFinState {
             nav_back_stack: Vec::new(),
             nav_forward_stack: Vec::new(),
             content_generation: 0,
-            launch_seed,
             is_loading_content: false,
-            hero_items: Vec::new(),
-            hero_index: 0,
-            prev_hero_index: None,
-            hero_transition_epoch: 0,
-            hero_changed_at: None,
-            hero_elapsed_ms: 0,
-            hero_hover_mask: 0,
-            hero_hovered: false,
+            home_label: None,
+            home_label_changed_at: None,
+            shelf_focus: None,
+            ambient_cover: String::new(),
+            shelf_focus_epoch: 0,
             continue_watching: Vec::new(),
             next_up_shows: Vec::new(),
             recently_added: Vec::new(),
@@ -589,18 +595,10 @@ impl CrustyFinState {
             live_tv_tuning: None,
             library_items: HashMap::new(),
             library_loading: HashSet::new(),
-            movies_filter: CatalogFilterMode::All,
-            movies_sort: CatalogSortBy::TitleAsc,
-            movies_genre: None,
-            movies_visible_limit: 80,
-            shows_filter: CatalogFilterMode::All,
-            shows_sort: CatalogSortBy::TitleAsc,
-            shows_genre: None,
-            shows_visible_limit: 80,
-            custom_filter: CatalogFilterMode::All,
-            custom_sort: CatalogSortBy::TitleAsc,
-            custom_genre: None,
-            custom_visible_limit: 80,
+            catalog_views: Default::default(),
+            catalog_changed_at: None,
+            genre_epoch: 0,
+            details_opened_at: None,
             youtube_search: String::new(),
             music_sub_view: MusicSubView::Albums,
             music_albums: Vec::new(),
@@ -675,29 +673,14 @@ impl CrustyFinState {
             }
         })
         .detach();
-
-        // Start Hero auto-advance timer (50ms tick ensures smooth transitions without end-of-slide stall)
-        cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                let ok = this.update(cx, |state, cx| {
-                    if state.tick_hero_auto_advance(50) {
-                        cx.notify();
-                    }
-                });
-                if ok.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     pub fn active_view_category(&self) -> ViewCategory {
         if self.active_view_id == "home" {
             return ViewCategory::Home;
+        }
+        if self.active_view_id == IMPORT_VIEW {
+            return ViewCategory::Import;
         }
         if let Some(v) = self
             .library_views
@@ -926,20 +909,14 @@ impl CrustyFinState {
         self.is_initializing = false;
         self.details_fetch_failed = false;
         self.details_episode_search.clear();
-        self.details_season_dropdown_open = false;
         self.content_load_failed = false;
         self.active_view_id = "home".to_owned();
         // Another profile's libraries must not stand in for this one's.
         self.federation_snapshots.clear();
         self.library_views.clear();
-        self.hero_items.clear();
-        self.hero_index = 0;
-        self.prev_hero_index = None;
-        self.hero_transition_epoch = 0;
-        self.hero_changed_at = None;
-        self.hero_elapsed_ms = 0;
-        self.hero_hover_mask = 0;
-        self.hero_hovered = false;
+        self.home_label = None;
+        self.home_label_changed_at = None;
+        self.shelf_focus = None;
         self.continue_watching.clear();
         self.next_up_shows.clear();
         self.row_removal = None;
@@ -951,12 +928,7 @@ impl CrustyFinState {
         self.youtube_catalog.clear();
         self.library_items.clear();
         self.library_loading.clear();
-        self.movies_filter = CatalogFilterMode::All;
-        self.movies_genre = None;
-        self.shows_filter = CatalogFilterMode::All;
-        self.shows_genre = None;
-        self.custom_filter = CatalogFilterMode::All;
-        self.custom_genre = None;
+        self.catalog_views = Default::default();
         self.youtube_search.clear();
         self.clear_scoped_catalogs();
         if let Some(mp) = self.music_player.take() {
@@ -984,7 +956,6 @@ impl CrustyFinState {
         self.selected_source = None;
         self.selected_audio_stream_index = None;
         self.selected_subtitle_stream_index = None;
-        self.details_more_menu_open = false;
         self.context_menu = None;
         self.open_sort_dropdown = None;
         self.nav_back_stack.clear();
@@ -1871,10 +1842,7 @@ impl CrustyFinState {
     }
 
     fn apply_nav_entry(&mut self, entry: NavHistoryEntry, cx: &mut Context<Self>) {
-        self.clear_hero_hover();
         self.context_menu = None;
-        self.details_more_menu_open = false;
-        self.details_season_dropdown_open = false;
         self.open_sort_dropdown = None;
         if self.active_view_id != entry.active_view_id {
             self.clear_scoped_catalogs();
@@ -1943,26 +1911,18 @@ impl CrustyFinState {
             self.clear_scoped_catalogs();
         }
         self.active_view_id = id;
-        self.clear_hero_hover();
         self.selected_media_for_details = None;
-        self.details_more_menu_open = false;
         self.context_menu = None;
         self.open_sort_dropdown = None;
         // A fresh visit starts each catalog from the top with no genre filter.
         match self.active_view_category() {
-            ViewCategory::Movies => {
-                self.movies_visible_limit = 80;
-                self.movies_genre = None;
-            }
-            ViewCategory::TvShows => {
-                self.shows_visible_limit = 80;
-                self.shows_genre = None;
-            }
+            ViewCategory::Movies => self.catalog_views[Catalog::Movies as usize].genre = None,
+            ViewCategory::TvShows => self.catalog_views[Catalog::Shows as usize].genre = None,
             ViewCategory::Music => self.clear_music_drill(),
             ViewCategory::Other => {
-                self.custom_visible_limit = 80;
-                self.custom_genre = None;
-                self.custom_filter = CatalogFilterMode::All;
+                let view = &mut self.catalog_views[Catalog::Custom as usize];
+                view.genre = None;
+                view.filter = CatalogFilterMode::All;
             }
             _ => {}
         }
@@ -2134,203 +2094,63 @@ impl CrustyFinState {
         cx.notify();
     }
 
-    pub fn apply_active_theme(&self) {
-        crate::ui::theme::apply_theme_preferences(&self.theme_prefs, self.system_is_light);
-        crate::ui::theme::set_active_font_scale(self.home_prefs.font_scale.factor());
-    }
-
-    fn save_and_apply_theme(&mut self, cx: &mut Context<Self>) {
-        self.theme_prefs = self.theme_prefs.normalized();
-        let _ = self.cache.set_theme_preferences(&self.theme_prefs);
-        self.apply_active_theme();
-        cx.notify();
-    }
-
-    pub fn set_system_is_light(&mut self, is_light: bool, cx: &mut Context<Self>) {
-        if self.system_is_light != is_light {
-            self.system_is_light = is_light;
-            self.apply_active_theme();
-            cx.notify();
-        }
-    }
-
-    pub fn set_theme_color_scheme(&mut self, mode: ColorSchemeMode, cx: &mut Context<Self>) {
-        self.theme_prefs.color_scheme = mode;
-        self.save_and_apply_theme(cx);
-    }
-
-    pub fn set_theme_preset(&mut self, id: impl Into<String>, cx: &mut Context<Self>) {
-        self.theme_prefs.theme_id = id.into();
-        self.save_and_apply_theme(cx);
-    }
-
-    pub fn set_theme_contrast(&mut self, pct: u8, cx: &mut Context<Self>) {
-        let clamped = pct.clamp(50, 125);
-        if self.theme_prefs.contrast_pct != clamped {
-            self.theme_prefs.contrast_pct = clamped;
-            self.save_and_apply_theme(cx);
-        }
-    }
-
-    pub fn set_theme_glass_opacity(&mut self, pct: u8, cx: &mut Context<Self>) {
-        let clamped = pct.clamp(35, 100);
-        if self.theme_prefs.glass_opacity_pct != clamped {
-            self.theme_prefs.glass_opacity_pct = clamped;
-            self.save_and_apply_theme(cx);
-        }
-    }
-
-    pub fn set_inherit_details_backdrop(&mut self, inherit: bool, cx: &mut Context<Self>) {
-        self.theme_prefs.inherit_details_backdrop = inherit;
-        self.save_and_apply_theme(cx);
-    }
-
-    pub fn set_interface_font(&mut self, font: InterfaceFontMode, cx: &mut Context<Self>) {
-        self.theme_prefs.interface_font = font;
-        self.save_and_apply_theme(cx);
-    }
-
-    pub fn save_custom_theme(
-        &mut self,
-        spec: CustomThemeSpec,
-        select_after: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.theme_prefs
-            .custom_themes
-            .retain(|c| c.id != spec.id);
-        let new_id = spec.id.clone();
-        self.theme_prefs.custom_themes.push(spec);
-        if select_after {
-            self.theme_prefs.theme_id = new_id;
-        }
-        self.save_and_apply_theme(cx);
-    }
-
-    pub fn delete_custom_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.theme_prefs.custom_themes.retain(|c| c.id != id);
-        if self.theme_prefs.theme_id == id {
-            self.theme_prefs.theme_id = "crustyfin".to_string();
-        }
-        self.save_and_apply_theme(cx);
-    }
-
     pub fn current_details_or_hero_item(&self) -> Option<MediaItem> {
         if let Some(item) = &self.selected_media_for_details {
             // A person's page has nothing to play, favourite or mark watched.
             return (!item.is_person()).then(|| item.clone());
         }
-        if self.active_view_category() == ViewCategory::Home && !self.hero_items.is_empty() {
-            let idx = self.hero_index % self.hero_items.len();
-            return Some(self.hero_items[idx].clone());
+        if self.active_view_category() == ViewCategory::Home {
+            return self.home_label_item();
         }
         None
     }
 
-    pub fn set_hero_index(&mut self, next_idx: usize) {
-        if self.hero_items.is_empty() {
-            self.hero_index = 0;
-            self.prev_hero_index = None;
-            self.hero_elapsed_ms = 0;
+    /// The film on Home's label: the one chosen in "Continue Watching", else the one watched
+    /// last, else the newest.
+    pub fn home_label_item(&self) -> Option<MediaItem> {
+        self.home_label
+            .as_ref()
+            .and_then(|chosen| self.continue_watching.iter().find(|i| i.same_card(chosen)))
+            .or_else(|| self.continue_watching.first())
+            .or_else(|| self.recently_added.first())
+            .or_else(|| self.recently_added_movies.first())
+            .or_else(|| self.recently_added_shows.first())
+            .or_else(|| self.movies_catalog.first())
+            .or_else(|| self.shows_catalog.first())
+            .cloned()
+    }
+
+    /// A cover on Home was chosen. The label and the room follow once it is rested on, so
+    /// running along a shelf doesn't flicker.
+    pub fn focus_shelf_item(&mut self, shelf: &'static str, item: MediaItem, cx: &mut Context<Self>) {
+        if self.shelf_focus.as_ref().is_some_and(|(s, i)| *s == shelf && i.same_card(&item)) {
             return;
         }
-        let target = next_idx % self.hero_items.len();
-        self.hero_elapsed_ms = 0;
-        if target != self.hero_index {
-            self.prev_hero_index = Some(self.hero_index % self.hero_items.len());
-            self.hero_index = target;
-            self.hero_transition_epoch = self.hero_transition_epoch.wrapping_add(1);
-            self.hero_changed_at = Some(std::time::Instant::now());
-        }
-    }
-
-    /// Sets or clears the hover of the hero controls in `control_bit` (one or more
-    /// `hero_banner::HOVER_*` bits). Returns whether the hero as a whole changed hover.
-    pub fn apply_hero_control_hover(&mut self, control_bit: u8, hovered: bool) -> bool {
-        let was_hovered = self.hero_hovered;
-        if hovered {
-            crate::ui::components::hero_banner::note_hovered(control_bit);
-            self.hero_hover_mask |= control_bit;
-        } else {
-            self.hero_hover_mask &= !control_bit;
-        }
-        let now_hovered = self.hero_hover_mask != 0;
-        if was_hovered != now_hovered {
-            self.hero_hovered = now_hovered;
-            return true;
-        }
-        false
-    }
-
-    pub fn set_hero_control_hovered(&mut self, control_bit: u8, hovered: bool, cx: &mut Context<Self>) {
-        if self.apply_hero_control_hover(control_bit, hovered) {
-            cx.notify();
-        }
-    }
-
-    pub fn clear_hero_hover(&mut self) {
-        if self.hero_hover_mask != 0 || self.hero_hovered {
-            self.hero_hover_mask = 0;
-            self.hero_hovered = false;
-        }
-    }
-
-    /// Advances the hero carousel clock. Returns true when Home must redraw: on a slide change,
-    /// and every `HERO_PILL_STEP_MS` while the progress pill fills on screen.
-    pub fn tick_hero_auto_advance(&mut self, delta_ms: u64) -> bool {
-        use crate::ui::components::hero_banner::{
-            HERO_PILL_STEP_MS, HERO_ROTATE_MS, pill_on_screen, take_unbuilt_controls,
-        };
-        // A control some frame did not build (scrolled away, turned off in Settings, under the
-        // player, or gone when one slide is left) can no longer be hovered: GPUI reports a
-        // hover ending only to controls it builds.
-        let unbuilt = take_unbuilt_controls();
-        if unbuilt != 0 {
-            self.apply_hero_control_hover(unbuilt, false);
-        }
-        let home_visible = self.active_view_id == "home"
-            && self.selected_media_for_details.is_none()
-            && self.active_modal.is_none()
-            && self.context_menu.is_none()
-            && self.active_inbuilt_player.is_none();
-        // Under a modal or context menu the hero stays built, so GPUI still reports its hover
-        // ending: clearing it here would let the carousel run on under a cursor still resting
-        // on it once the modal closes (by keyboard, without a mouse move).
-        if !home_visible {
-            return false;
-        }
-        if !self.hero_hovered && self.hero_items.len() > 1 {
-            let before = self.hero_elapsed_ms;
-            self.hero_elapsed_ms = self.hero_elapsed_ms.saturating_add(delta_ms);
-            if self.hero_elapsed_ms >= HERO_ROTATE_MS {
-                let next = self.hero_index + 1;
-                self.set_hero_index(next);
-                return true;
-            }
-            return pill_on_screen() && before / HERO_PILL_STEP_MS != self.hero_elapsed_ms / HERO_PILL_STEP_MS;
-        }
-        false
-    }
-
-    pub fn hero_prev(&mut self, cx: &mut Context<Self>) {
-        if self.hero_items.is_empty() {
-            return;
-        }
-        let next = if self.hero_index == 0 {
-            self.hero_items.len() - 1
-        } else {
-            self.hero_index - 1
-        };
-        self.set_hero_index(next);
+        self.shelf_focus = Some((shelf, item));
+        self.shelf_focus_epoch = self.shelf_focus_epoch.wrapping_add(1);
+        let epoch = self.shelf_focus_epoch;
         cx.notify();
-    }
-
-    pub fn hero_next(&mut self, cx: &mut Context<Self>) {
-        if self.hero_items.is_empty() {
-            return;
-        }
-        self.set_hero_index(self.hero_index + 1);
-        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor().timer(Duration::from_millis(180)).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.shelf_focus_epoch != epoch {
+                    return;
+                }
+                let Some((shelf, item)) = s.shelf_focus.clone() else {
+                    return;
+                };
+                s.ambient_cover = crate::ui::widgets::cover_card::cover_url(&item);
+                let shown = s.home_label_item();
+                if shelf == crate::ui::components::shelf::CONTINUE
+                    && !shown.is_some_and(|shown| shown.same_card(&item))
+                {
+                    s.home_label = Some(item);
+                    s.home_label_changed_at = Some(std::time::Instant::now());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn dismiss_settings_modal(&mut self, cx: &mut Context<Self>) {
@@ -2478,11 +2298,7 @@ impl CrustyFinState {
         season_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.clear_hero_hover();
         self.context_menu = None;
-        self.details_more_menu_open = false;
-        self.details_show_season_posters = false;
-        self.details_season_dropdown_open = false;
         self.open_sort_dropdown = None;
         self.details_episode_search.clear();
         self.details_episodes_unwatched_only = false;
@@ -2519,6 +2335,7 @@ impl CrustyFinState {
         self.selected_source = pick_source(&item);
         self.selected_audio_stream_index = None;
         self.selected_subtitle_stream_index = None;
+        self.details_opened_at = Some(std::time::Instant::now());
         self.selected_media_for_details = Some(item.clone());
         self.details_seasons.clear();
         self.details_episodes.clear();
@@ -2701,7 +2518,6 @@ impl CrustyFinState {
 
     pub fn select_season(&mut self, series_id: String, season_id: String, cx: &mut Context<Self>) {
         self.selected_season_id = Some(season_id.clone());
-        self.details_season_dropdown_open = false;
         self.open_sort_dropdown = None;
         self.details_episode_search.clear();
         self.details_episodes_unwatched_only = false;
@@ -2778,27 +2594,77 @@ impl CrustyFinState {
     pub fn close_details(&mut self, cx: &mut Context<Self>) {
         self.selected_media_for_details = None;
         self.person_filmography.clear();
-        self.details_more_menu_open = false;
-        self.details_season_dropdown_open = false;
         self.open_sort_dropdown = None;
-        self.clear_hero_hover();
         cx.notify();
     }
 
-    pub fn set_catalog_sort(
-        &mut self,
-        scope: &'static str,
-        sort: CatalogSortBy,
-        cx: &mut Context<Self>,
-    ) {
-        match scope {
-            "movies" => self.movies_sort = sort,
-            "shows" => self.shows_sort = sort,
-            "custom" => self.custom_sort = sort,
-            _ => {}
+    pub fn catalog_view(&self, which: Catalog) -> &CatalogView {
+        &self.catalog_views[which as usize]
+    }
+
+    pub fn catalog_items(&self, which: Catalog) -> &[MediaItem] {
+        match which {
+            Catalog::Movies => self.active_movies_items(),
+            Catalog::Shows => self.active_shows_items(),
+            Catalog::Custom => self.active_custom_items(),
         }
+    }
+
+    pub fn catalog_loading(&self, which: Catalog) -> bool {
+        match which {
+            Catalog::Movies => self.active_movies_loading(),
+            Catalog::Shows => self.active_shows_loading(),
+            Catalog::Custom => self.active_custom_loading(),
+        }
+    }
+
+    fn change_catalog(
+        &mut self,
+        which: Catalog,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut CatalogView),
+    ) {
+        let view = &mut self.catalog_views[which as usize];
+        let before = view.clone();
+        change(view);
+        if *view != before {
+            self.catalog_changed_at = Some(std::time::Instant::now());
+        }
+        self.genre_epoch = self.genre_epoch.wrapping_add(1);
         self.open_sort_dropdown = None;
         cx.notify();
+    }
+
+    pub fn set_catalog_sort(&mut self, which: Catalog, sort: CatalogSortBy, cx: &mut Context<Self>) {
+        self.change_catalog(which, cx, |v| v.sort = sort);
+    }
+
+    pub fn set_catalog_filter(
+        &mut self,
+        which: Catalog,
+        filter: CatalogFilterMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_catalog(which, cx, |v| v.filter = filter);
+    }
+
+    pub fn set_catalog_genre(&mut self, which: Catalog, genre: Option<String>, cx: &mut Context<Self>) {
+        self.change_catalog(which, cx, |v| v.genre = genre);
+    }
+
+    /// The keyboard came to a genre: show it if it stays there, not while it runs past.
+    pub fn rest_on_genre(&mut self, which: Catalog, genre: Option<String>, cx: &mut Context<Self>) {
+        self.genre_epoch = self.genre_epoch.wrapping_add(1);
+        let epoch = self.genre_epoch;
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor().timer(Duration::from_millis(160)).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.genre_epoch == epoch {
+                    s.set_catalog_genre(which, genre, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn reload_active_item_after_edit(&mut self, cx: &mut Context<Self>) {
@@ -2972,7 +2838,6 @@ impl CrustyFinState {
             &mut self.movies_catalog,
             &mut self.shows_catalog,
             &mut self.youtube_catalog,
-            &mut self.hero_items,
             &mut self.details_episodes,
             &mut self.music_albums,
             &mut self.music_suggestions,
@@ -3360,7 +3225,6 @@ impl CrustyFinState {
         self.active_inbuilt_player = Some(view);
         self.context_menu = None;
         self.text_input_menu = None;
-        self.details_more_menu_open = false;
         if let Some(main_win) = self.main_window_handle {
             cx.defer(move |app| {
                 let _ = main_win.update(app, |_, win, _| {
@@ -4512,50 +4376,6 @@ fn nav_pop_forward(
     Some(next)
 }
 
-pub fn build_hero_spotlight(
-    recent: &[MediaItem],
-    movies: &[MediaItem],
-    shows: &[MediaItem],
-    seed: u64,
-) -> Vec<MediaItem> {
-    let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut pool = Vec::new();
-    for item in recent.iter().chain(movies.iter()).chain(shows.iter()) {
-        if item.is_played.unwrap_or(false) {
-            continue;
-        }
-        if item.backdrop_url.is_empty() {
-            continue;
-        }
-        let origins: Vec<(String, String)> = crate::backend::federation::item_origins(item)
-            .into_iter()
-            .map(|o| (o.server_id, o.item_id))
-            .collect();
-        if origins.iter().any(|k| seen.contains(k)) {
-            continue;
-        }
-        seen.extend(origins);
-        pool.push(item.clone());
-    }
-
-    // Prefer items whose backdrop differs from poster (genuine wide art)
-    pool.sort_by_key(|m| {
-        if m.backdrop_url != m.poster_url {
-            0
-        } else {
-            1
-        }
-    });
-
-    // Deterministic XorShift64 shuffle within tiers so each launch looks fresh but doesn't thrash
-    let split_idx = pool
-        .partition_point(|m| m.backdrop_url != m.poster_url);
-    shuffle_slice_deterministic(&mut pool[..split_idx], seed);
-    shuffle_slice_deterministic(&mut pool[split_idx..], seed ^ 0x9E3779B97F4A7C15);
-
-    pool.into_iter().take(10).collect()
-}
-
 fn shuffle_slice_deterministic<T>(slice: &mut [T], seed: u64) {
     let n = slice.len();
     if n <= 1 {
@@ -4929,17 +4749,6 @@ mod tests {
         let favs = filter_and_sort_catalog(&items, CatalogFilterMode::Favorites, CatalogSortBy::TitleAsc, Some("Action"), "alp");
         assert_eq!(favs.len(), 1);
         assert_eq!(favs[0].id, "2");
-    }
-
-    #[test]
-    fn hero_spotlight_excludes_watched_and_caps_at_ten() {
-        let mut list = Vec::new();
-        for i in 0..15 {
-            list.push(sample_item(&i.to_string(), &format!("M{}", i), 2024, i % 5 == 0, false, None));
-        }
-        let hero = build_hero_spotlight(&list, &[], &[], 42);
-        assert_eq!(hero.len(), 10);
-        assert!(hero.iter().all(|m| !m.is_played.unwrap_or(false)));
     }
 
     #[test]

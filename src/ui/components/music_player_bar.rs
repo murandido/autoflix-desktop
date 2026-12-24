@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 use std::rc::Rc;
@@ -13,14 +14,17 @@ use crate::ui::app_state::{CrustyFinState, MusicRepeatMode};
 use crate::ui::components::inbuilt_player_view::BoundsTracker;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{
-    self, DisplayMetrics, colors, format_duration_colon, hover_glow, hover_pill_layer, lerp_hsla,
+    self, DisplayMetrics, colors, format_duration_colon, hover_pill_layer, lerp_hsla,
     radii, with_alpha,
 };
 use crate::ui::transitions;
 use crate::ui::widgets::cover_image::cover_img;
 
+/// The bar was drawn small; this much larger, it reads from a sofa.
+const LARGER: f32 = 1.3;
+
 pub fn music_bar_height(metrics: &DisplayMetrics) -> f32 {
-    metrics.s(82.0)
+    metrics.s(82.0 * LARGER)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -40,12 +44,13 @@ pub fn render_music_player_bar(
     on_vol_start: impl Fn(Pixels, &mut gpui::Window, &mut gpui::App) + 'static,
     on_vol_hover: impl Fn(bool, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let metrics = &metrics.larger(LARGER);
     let Some(mp) = state.music_player.as_ref() else {
         return div().into_any_element();
     };
 
     let item = &mp.current_item;
-    let bar_h = music_bar_height(metrics);
+    let bar_h = metrics.s(82.0);
     let art_sz = metrics.s(54.0);
     let pad_x = metrics.s(16.0);
     let max_text_w = (metrics.vw * 0.28 - art_sz - metrics.s(74.0)).max(metrics.s(80.0));
@@ -150,7 +155,7 @@ pub fn render_music_player_bar(
                             if mp.art_expanded { 1.0 } else { thumb_t * 0.7 },
                         ))
                         .overflow_hidden()
-                        .on_hover(|hovered, window, cx| {
+                        .on_point(|hovered, window, cx| {
                             transitions::set_target(
                                 "mp-thumb-hover",
                                 if *hovered { 1.0 } else { 0.0 },
@@ -159,7 +164,7 @@ pub fn render_music_player_bar(
                                 cx,
                             );
                         })
-                        .on_click(move |_, _, cx| {
+                        .on_press(move |_, _, cx| {
                             st_art.update(cx, |s, cx| s.music_toggle_art_expanded(cx));
                         })
                         .child(if art_primary.is_empty() {
@@ -298,12 +303,12 @@ pub fn render_music_player_bar(
                                 .bg(lerp_hsla(
                                     colors::text_primary(),
                                     colors::accent(),
-                                    play_btn_t * 0.15,
+                                    play_btn_t,
                                 ))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_hover(|hovered, window, cx| {
+                                .on_point(|hovered, window, cx| {
                                     transitions::set_target(
                                         "mp-play-btn",
                                         if *hovered { 1.0 } else { 0.0 },
@@ -312,7 +317,7 @@ pub fn render_music_player_bar(
                                         cx,
                                     );
                                 })
-                                .on_click(move |_, _, cx| {
+                                .on_press(move |_, _, cx| {
                                     st_play.update(cx, |s, cx| s.music_toggle_pause(cx));
                                 })
                                 .child(if snap.paused {
@@ -400,7 +405,7 @@ pub fn render_music_player_bar(
                                 .cursor(CursorStyle::PointingHand)
                                 .flex()
                                 .items_center()
-                                .on_hover(move |hovered, window, cx| {
+                                .on_point(move |hovered, window, cx| {
                                     on_seek_hover(*hovered, window, cx);
                                 })
                                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
@@ -546,7 +551,7 @@ pub fn render_music_player_bar(
                                 .cursor(CursorStyle::PointingHand)
                                 .flex()
                                 .items_center()
-                                .on_hover(move |hovered, window, cx| {
+                                .on_point(move |hovered, window, cx| {
                                     on_vol_hover(*hovered, window, cx);
                                 })
                                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
@@ -622,7 +627,7 @@ pub fn render_music_expanded_art_overlay(
         return div().into_any_element();
     };
     let item = &mp.current_item;
-    let bar_h = music_bar_height(metrics);
+    let bar_h = metrics.s(82.0);
     let art_sz = metrics.s(300.0);
     let art_primary = if !item.poster_url.is_empty() {
         item.poster_url.clone()
@@ -643,10 +648,9 @@ pub fn render_music_expanded_art_overlay(
         .bg(colors::card_placeholder())
         .border_1()
         .border_color(colors::border_medium())
-        .shadow(hover_glow(gpui::hsla(0.0, 0.0, 0.0, 1.0), 1.0, 0.52))
         .overflow_hidden()
         .cursor(CursorStyle::PointingHand)
-        .on_hover(|hovered, window, cx| {
+        .on_point(|hovered, window, cx| {
             transitions::set_target(
                 "mp-expanded-art-card",
                 if *hovered { 1.0 } else { 0.0 },
@@ -656,7 +660,7 @@ pub fn render_music_expanded_art_overlay(
             );
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx| {
+        .on_press(move |_, _, cx| {
             st_collapse.update(cx, |s, cx| s.music_toggle_art_expanded(cx));
         })
         .child(if art_primary.is_empty() {
@@ -705,10 +709,11 @@ pub fn render_music_queue_overlay(
     entity: Entity<CrustyFinState>,
     metrics: &DisplayMetrics,
 ) -> impl IntoElement {
+    let metrics = &metrics.larger(LARGER);
     let Some(mp) = state.music_player.as_ref().filter(|mp| mp.queue_open) else {
         return div().into_any_element();
     };
-    let bar_h = music_bar_height(metrics);
+    let bar_h = metrics.s(82.0);
     let st_close = entity.clone();
     let order: Vec<usize> = if mp.shuffle && mp.shuffle_order.len() == mp.queue.len() {
         mp.shuffle_order.clone()
@@ -769,7 +774,7 @@ pub fn render_music_queue_overlay(
                 .id("mp-queue-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scroll_list()
                 .p(px(metrics.s(8.0)))
                 .flex()
                 .flex_col()
@@ -802,7 +807,7 @@ pub fn render_music_queue_overlay(
                                     row_t,
                                 )
                             })
-                            .on_hover(move |hovered, window, cx| {
+                            .on_point(move |hovered, window, cx| {
                                 transitions::set_target(
                                     &rk_h,
                                     if *hovered { 1.0 } else { 0.0 },
@@ -811,7 +816,7 @@ pub fn render_music_queue_overlay(
                                     cx,
                                 );
                             })
-                            .on_click(move |_, _, cx| {
+                            .on_press(move |_, _, cx| {
                                 st_jump.update(cx, |s, cx| s.music_play_queue_index(idx, cx));
                             })
                             .flex()
@@ -886,33 +891,25 @@ fn bar_icon_btn(
         .flex_col()
         .items_center()
         .justify_center()
-        .on_hover(move |hovered, window, cx| {
+        .on_point(move |hovered, window, cx| {
             transitions::set_target(id, if *hovered { 1.0 } else { 0.0 }, 130, window, cx);
         })
-        .on_click(move |_, _, cx| {
+        .on_press(move |_, _, cx| {
             on_click(cx);
         })
-        .child(hover_pill_layer(
-            t,
-            1.0,
-            radii::pill(),
-            lerp_hsla(
+        .child(hover_pill_layer(t, 1.0, radii::pill(), lerp_hsla(
                 gpui::Hsla::transparent_black(),
-                colors::pill_surface(),
+                colors::accent(),
                 t,
-            ),
-            gpui::Hsla::transparent_black(),
-            colors::hover_glow(),
-            0.16,
-        ))
-        .child(icon(ic, icon_sz, lerp_hsla(tint, colors::text_primary(), if active_dot { 0.0 } else { t })))
+            )))
+        .child(icon(ic, icon_sz, lerp_hsla(tint, colors::on_accent(), t)))
         .when(active_dot, |b| {
             b.child(
                 div()
                     .mt(px(2.))
                     .size(px(4.))
                     .rounded(radii::pill())
-                    .bg(colors::accent()),
+                    .bg(lerp_hsla(colors::accent(), colors::on_accent(), t)),
             )
         })
 }

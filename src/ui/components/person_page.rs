@@ -9,7 +9,8 @@ use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{AmbientPagePalette, DisplayMetrics, colors, radii};
 use crate::ui::widgets::cover_image::cover_img;
-use crate::ui::widgets::media_card::render_poster_card_scaled;
+use crate::ui::widgets::cover_card::cover_card;
+use crate::ui::widgets::virtual_grid::virtual_grid;
 
 const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -45,7 +46,7 @@ fn initials(name: &str) -> String {
 }
 
 fn header(person: &MediaItem, metrics: &DisplayMetrics, ambient: &AmbientPagePalette) -> AnyElement {
-    let photo_w = metrics.s(190.);
+    let photo_w = metrics.d(280.);
     let photo_h = (photo_w * 1.5).round();
     let born = long_date(person.premiere_date.as_deref());
     let place = person
@@ -67,7 +68,7 @@ fn header(person: &MediaItem, metrics: &DisplayMetrics, ambient: &AmbientPagePal
         .flex()
         .flex_row()
         .items_start()
-        .gap(px(metrics.s(32.)))
+        .gap(px(metrics.d(48.)))
         .child(
             div()
                 .w(px(photo_w))
@@ -107,8 +108,8 @@ fn header(person: &MediaItem, metrics: &DisplayMetrics, ambient: &AmbientPagePal
                 .gap(px(metrics.s(10.)))
                 .child(
                     div()
-                        .text_size(px(metrics.t(34.)))
-                        .line_height(px(metrics.lh(40.)))
+                        .text_size(px(metrics.d(56.)))
+                        .line_height(px(metrics.d(64.)))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(colors::text_primary())
                         .child(person.title.clone()),
@@ -116,7 +117,7 @@ fn header(person: &MediaItem, metrics: &DisplayMetrics, ambient: &AmbientPagePal
                 .when_some(born_line, |col, line| {
                     col.child(
                         div()
-                            .text_size(px(metrics.t(14.)))
+                            .text_size(px(metrics.d(26.)))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(colors::text_secondary())
                             .child(line),
@@ -125,10 +126,10 @@ fn header(person: &MediaItem, metrics: &DisplayMetrics, ambient: &AmbientPagePal
                 .when(!person.overview.trim().is_empty(), |col| {
                     col.child(
                         div()
-                            .max_w(px(820.))
+                            .max_w(px(metrics.d(1180.)))
                             .pt(px(metrics.s(4.)))
-                            .text_size(px(metrics.t(14.)))
-                            .line_height(px(metrics.lh(22.)))
+                            .text_size(px(metrics.d(26.)))
+                            .line_height(px(metrics.d(38.)))
                             .text_color(colors::text_secondary())
                             .child(person.overview.trim().to_string()),
                     )
@@ -166,9 +167,12 @@ pub fn render_person_page(
         return div().into_any_element();
     };
     let titles = &state.person_filmography;
-    let pad_x = metrics.page_pad_x;
-    let cols = metrics.poster_cols;
-    let col_h = metrics.poster_card_h;
+    let pad_x = metrics.d(56.);
+    let gap = metrics.d(28.);
+    let room = metrics.vw - pad_x * 2.0;
+    let cols = (((room + gap) / (metrics.d(280.) + gap)).floor() as u16).clamp(2, 12);
+    let card_w = ((room - gap * f32::from(cols - 1)) / f32::from(cols)).floor();
+    let card = (card_w, (card_w * 1.5).round());
     let count = titles.len();
     let loading = state.details_loading && titles.is_empty();
 
@@ -190,18 +194,8 @@ pub fn render_person_page(
             trf("No other movies or shows with {} on your servers", &[&person.title]),
         )
     } else {
-        crate::ui::widgets::virtual_grid::virtual_grid("person-grid", count, cols, 18., |i| {
-            render_poster_card_scaled(
-                &titles[i],
-                "person",
-                None,
-                col_h,
-                metrics.card_title_px,
-                metrics.card_sub_px,
-                metrics.scale,
-                entity.clone(),
-            )
-            .into_any_element()
+        virtual_grid("person-grid", count, cols, gap, Some(card.1), |i| {
+            cover_card(&titles[i], "person", card, metrics, entity.clone(), None).into_any_element()
         })
         .into_any_element()
     };
@@ -209,7 +203,6 @@ pub fn render_person_page(
     div()
         .w_full()
         .flex_shrink_0()
-        .bg(ambient.page_deep)
         .pt(px(metrics.nav_height + metrics.s(36.)))
         .pb(px(64.))
         .px(px(pad_x))

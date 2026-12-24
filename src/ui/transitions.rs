@@ -236,6 +236,7 @@ pub fn horizontal_strip(
     handle: &ScrollHandle,
     key: impl Into<SharedString>,
 ) -> Stateful<Div> {
+    crate::ui::key_nav::scroller(handle);
     let handle = handle.clone();
     let key = key.into();
     row.overflow_hidden()

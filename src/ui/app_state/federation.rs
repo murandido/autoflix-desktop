@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use futures::future::join_all;
 use gpui::Context;
 
-use super::{CrustyFinState, UserChange, ViewCategory, build_hero_spotlight, classify_library};
+use super::{CrustyFinState, UserChange, ViewCategory, classify_library};
 use crate::backend::federation::{self, MergeBase, OriginTag};
 use crate::backend::jellyfin::{JellyfinService, PersonFilter, PublicServerInfo, user_facing_error};
 use crate::backend::models::SourceKey;
@@ -1136,29 +1136,6 @@ impl CrustyFinState {
             let mut youtube: Vec<MediaItem> = lists(|s| &s.youtube).into_iter().flatten().collect();
             federation::sort_by_title(&mut youtube);
             self.youtube_catalog = youtube;
-        }
-
-        let had_hero = !self.hero_items.is_empty();
-        self.hero_items = build_hero_spotlight(
-            &self.recently_added,
-            &self.movies_catalog,
-            &self.shows_catalog,
-            self.launch_seed,
-        );
-        if !had_hero && !self.hero_items.is_empty() {
-            self.hero_index = 0;
-            self.prev_hero_index = None;
-            self.hero_elapsed_ms = 0;
-            self.hero_hover_mask = 0;
-            self.hero_hovered = false;
-        } else if self.hero_index >= self.hero_items.len() {
-            self.hero_index = 0;
-        }
-        if self
-            .prev_hero_index
-            .is_some_and(|p| p >= self.hero_items.len())
-        {
-            self.prev_hero_index = None;
         }
     }
 

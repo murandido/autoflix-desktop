@@ -87,18 +87,22 @@ fn rows_to_build(
 }
 
 /// A grid of `count` cards in `cols` columns with `gap` between them, built through `card`. Each
-/// `id` must be unique among the grids on screen. Rows must all have the same height.
+/// `id` must be unique among the grids on screen. Rows must all have the same height; given as
+/// `row_h`, it spares building every row before the first one is measured.
 pub fn virtual_grid(
     id: &'static str,
     count: usize,
     cols: u16,
     gap: f32,
+    row_h: Option<f32>,
     mut card: impl FnMut(usize) -> AnyElement,
 ) -> impl IntoElement {
     let cols = cols.max(1);
     let rows = count.div_ceil(cols as usize);
     let (scroll_y, viewport_h, _) = FRAME.get();
-    let measured = MEASURED.with_borrow(|m| m.get(id).copied());
+    let measured = MEASURED.with_borrow(|m| m.get(id).copied()).filter(|m| m.cols == cols).or_else(|| {
+        row_h.map(|h| Measured { content_top: 0.0, stride: h + gap, cols })
+    });
     let built = rows_to_build(measured, cols, rows, scroll_y, viewport_h);
     let stride = measured.map(|m| m.stride).unwrap_or(0.0);
     let (top_pad, bottom_pad) = if built == (0..rows) {
@@ -171,13 +175,6 @@ fn is_far_from_screen(content_top: f32, height: f32, scroll_y: f32, viewport_h: 
     let margin = viewport_h * 0.5;
     let top = content_top + scroll_y;
     top > viewport_h + margin || top + height < -margin
-}
-
-/// Whether page content `height` tall, `content_top` down the page, is more than half a window off
-/// screen this frame. False before `begin_frame` has a window size.
-pub fn content_is_far(content_top: f32, height: f32) -> bool {
-    let (scroll_y, viewport_h, _) = FRAME.get();
-    viewport_h > 0.0 && is_far_from_screen(content_top, height, scroll_y, viewport_h)
 }
 
 /// A page section that is only built while near the screen; elsewhere a spacer of its last

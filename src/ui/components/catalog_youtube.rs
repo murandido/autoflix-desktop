@@ -2,13 +2,14 @@ use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, SharedString, div, linear_color_stop,
     linear_gradient, prelude::*, px,
 };
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use crate::ui::widgets::ellipsis_text::ellipsis;
 
 use crate::ui::app_state::{ContextMenuState, CrustyFinState};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::theme::{
-    DisplayMetrics, colors, format_duration_colon, hover_glow, hover_pill_layer, lerp_hsla, radii,
+    DisplayMetrics, colors, format_duration_colon, hover_pill_layer, lerp_hsla, radii,
 };
 use crate::ui::transitions;
 use crate::ui::widgets::cover_image::cover_img;
@@ -183,7 +184,7 @@ pub fn render_youtube_catalog(
                                         .relative()
                                         .w_full()
                                         .h(px(wide_h))
-                                        .on_hover(move |hovered, window, cx| {
+                                        .on_point(move |hovered, window, cx| {
                                             transitions::set_target(
                                                 &card_key_hover,
                                                 if *hovered { 1.0 } else { 0.0 },
@@ -192,7 +193,7 @@ pub fn render_youtube_catalog(
                                                 cx,
                                             );
                                         })
-                                        .on_click(move |_, _, cx| {
+                                        .on_press(move |_, _, cx| {
                                             st_open.update(cx, |s, cx| s.open_details(vid_open.clone(), cx));
                                         })
                                         .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
@@ -215,11 +216,6 @@ pub fn render_youtube_catalog(
                                                 .right(px(-grow))
                                                 .rounded(radii::media_card())
                                                 .bg(colors::card_placeholder())
-                                                .shadow(hover_glow(
-                                                    colors::hover_glow(),
-                                                    card_hover_t,
-                                                    0.34,
-                                                ))
                                                 .child(
                                                     div()
                                                         .relative()
@@ -283,7 +279,7 @@ pub fn render_youtube_catalog(
                                                                         .flex()
                                                                         .items_center()
                                                                         .justify_center()
-                                                                        .on_hover(move |hovered, window, cx| {
+                                                                        .on_point(move |hovered, window, cx| {
                                                                             transitions::set_target(
                                                                                 &fav_key_h,
                                                                                 if *hovered { 1.0 } else { 0.0 },
@@ -292,17 +288,13 @@ pub fn render_youtube_catalog(
                                                                                 cx,
                                                                             );
                                                                         })
-                                                                        .on_click(move |_, _, cx| {
+                                                                        .on_press(move |_, _, cx| {
                                                                             cx.stop_propagation();
                                                                             st_fav.update(cx, |s, cx| {
                                                                                 s.toggle_favorite(vid_fav.clone(), cx);
                                                                             });
                                                                         })
-                                                                        .child(hover_pill_layer(
-                                                                            fav_hover_t,
-                                                                            1.5 * ui_scale,
-                                                                            radii::pill(),
-                                                                            if is_fav {
+                                                                        .child(hover_pill_layer(fav_hover_t, 1.5 * ui_scale, radii::pill(), if is_fav {
                                                                                 colors::rose_tint()
                                                                             } else {
                                                                                 lerp_hsla(
@@ -310,23 +302,7 @@ pub fn render_youtube_catalog(
                                                                                     gpui::rgba(0xFFFFFF2A).into(),
                                                                                     fav_hover_t,
                                                                                 )
-                                                                            },
-                                                                            if is_fav {
-                                                                                colors::rose_border()
-                                                                            } else {
-                                                                                lerp_hsla(
-                                                                                    colors::border_medium(),
-                                                                                    colors::border_strong(),
-                                                                                    fav_hover_t,
-                                                                                )
-                                                                            },
-                                                                            if is_fav {
-                                                                                colors::rose()
-                                                                            } else {
-                                                                                colors::white()
-                                                                            },
-                                                                            if is_fav { 0.32 } else { 0.22 },
-                                                                        ))
+                                                                            }))
                                                                         .child(icon(
                                                                             if is_fav {
                                                                                 IconName::HeartFilled
@@ -350,7 +326,7 @@ pub fn render_youtube_catalog(
                                                                         .flex()
                                                                         .items_center()
                                                                         .justify_center()
-                                                                        .on_hover(move |hovered, window, cx| {
+                                                                        .on_point(move |hovered, window, cx| {
                                                                             transitions::set_target(
                                                                                 &watch_key_h,
                                                                                 if *hovered { 1.0 } else { 0.0 },
@@ -359,17 +335,13 @@ pub fn render_youtube_catalog(
                                                                                 cx,
                                                                             );
                                                                         })
-                                                                        .on_click(move |_, _, cx| {
+                                                                        .on_press(move |_, _, cx| {
                                                                             cx.stop_propagation();
                                                                             st_watch.update(cx, |s, cx| {
                                                                                 s.toggle_watched(vid_watch.clone(), cx);
                                                                             });
                                                                         })
-                                                                        .child(hover_pill_layer(
-                                                                            watch_hover_t,
-                                                                            1.5 * ui_scale,
-                                                                            radii::pill(),
-                                                                            if is_played {
+                                                                        .child(hover_pill_layer(watch_hover_t, 1.5 * ui_scale, radii::pill(), if is_played {
                                                                                 colors::emerald_tint()
                                                                             } else {
                                                                                 lerp_hsla(
@@ -377,23 +349,7 @@ pub fn render_youtube_catalog(
                                                                                     gpui::rgba(0xFFFFFF2A).into(),
                                                                                     watch_hover_t,
                                                                                 )
-                                                                            },
-                                                                            if is_played {
-                                                                                colors::emerald_border()
-                                                                            } else {
-                                                                                lerp_hsla(
-                                                                                    colors::border_medium(),
-                                                                                    colors::border_strong(),
-                                                                                    watch_hover_t,
-                                                                                )
-                                                                            },
-                                                                            if is_played {
-                                                                                colors::emerald_light()
-                                                                            } else {
-                                                                                colors::white()
-                                                                            },
-                                                                            if is_played { 0.32 } else { 0.22 },
-                                                                        ))
+                                                                            }))
                                                                         .child(icon(
                                                                             IconName::Check,
                                                                             12.,
@@ -442,7 +398,7 @@ pub fn render_youtube_catalog(
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
-                                                                            .on_hover(move |hovered, window, cx| {
+                                                                            .on_point(move |hovered, window, cx| {
                                                                                 transitions::set_target(
                                                                                     &play_key_h,
                                                                                     if *hovered { 1.0 } else { 0.0 },
@@ -451,21 +407,13 @@ pub fn render_youtube_catalog(
                                                                                     cx,
                                                                                 );
                                                                             })
-                                                                            .on_click(move |_, _, cx| {
+                                                                            .on_press(move |_, _, cx| {
                                                                                 cx.stop_propagation();
                                                                                 st_play.update(cx, |s, cx| {
                                                                                     s.play_item(vid_play.clone(), None, None, None, true, cx);
                                                                                 });
                                                                             })
-                                                                            .child(hover_pill_layer(
-                                                                                btn_t,
-                                                                                3.0 * ui_scale,
-                                                                                radii::pill(),
-                                                                                colors::white(),
-                                                                                colors::white(),
-                                                                                colors::white(),
-                                                                                0.42,
-                                                                            ))
+                                                                            .child(hover_pill_layer(btn_t, 3.0 * ui_scale, radii::pill(), colors::white()))
                                                                             .child(icon(IconName::PlayFilled, 17., colors::black())),
                                                                     ),
                                                             )

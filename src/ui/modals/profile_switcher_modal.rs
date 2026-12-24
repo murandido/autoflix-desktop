@@ -2,10 +2,11 @@
 //! and the Unified Library; signing in, adding a server and editing one open as sub-pages with a
 //! Back button.
 
+use crate::ui::key_nav::KeyNav;
 use crate::i18n::{tr, trf};
 use gpui::{
     AnimationExt, AppContext, Context, CursorStyle, Div, ElementId, Entity, Focusable, Hsla,
-    IntoElement, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
+    IntoElement, SharedString, Stateful, Subscription, Window, div, prelude::*, 
 };
 use std::collections::HashMap;
 
@@ -18,7 +19,8 @@ use crate::backend::{
 };
 use crate::ui::app_state::{ActiveModal, CrustyFinState};
 use crate::ui::components::loading_skeleton::status_loading_pill;
-use crate::ui::icons::{IconName, icon};
+use super::{icon, px};
+use crate::ui::icons::IconName;
 use crate::ui::theme::{self, colors, ft, radii};
 use crate::ui::widgets::cover_image::circle_avatar_img;
 use crate::ui::widgets::ellipsis_text::ellipsis;
@@ -1315,7 +1317,7 @@ impl Render for ProfileSwitcherModal {
                             .when(!on_home, |r| {
                                 r.child(
                                     icon_button("pm-back", IconName::ArrowLeft, colors::text_primary())
-                                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                                        .on_press(cx.listener(|this, _, _, cx| this.back(cx))),
                                 )
                             })
                             .when(on_home, |r| {
@@ -1359,7 +1361,7 @@ impl Render for ProfileSwitcherModal {
                             .when(has_session, |r| {
                                 r.child(
                                     icon_button("pm-close-btn", IconName::X, colors::text_secondary())
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_press(cx.listener(|this, _, _, cx| {
                                             this.app_state.update(cx, |s, cx| {
                                                 s.active_modal = None;
                                                 cx.notify();
@@ -1373,7 +1375,7 @@ impl Render for ProfileSwitcherModal {
                             .id("pm-body-scroll")
                             .flex_1()
                             .min_h(px(0.))
-                            .overflow_y_scroll()
+                            .scroll_list()
                             .child(body),
                     )
                     .with_animation(
@@ -1449,12 +1451,12 @@ impl ProfileSwitcherModal {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(section_header(tr("PROFILES")).when_some(add_target, |h, srv| {
+            .child(section_header(tr("Profiles")).when_some(add_target, |h, srv| {
                 h.child(
                     button("pm-add-profile", Btn::Plain)
                         .child(icon(IconName::Plus, 13., colors::text_primary()))
                         .child(tr("Add profile"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.select_target_server(srv.clone(), true, cx);
                             this.adding_to_unified = false;
                         })),
@@ -1500,7 +1502,7 @@ impl ProfileSwitcherModal {
                     .when(clickable, |r| {
                         r.cursor(CursorStyle::PointingHand)
                             .hover(|s| s.border_color(colors::border_medium()).bg(colors::pill_surface()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.switch_to_profile(row_switch.clone(), cx);
                             }))
                     })
@@ -1561,13 +1563,13 @@ impl ProfileSwitcherModal {
                             .gap(px(12.))
                             // The buttons change width as Forget arms and disarms: a click that
                             // lands beside them must not fall through to the row's switch.
-                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .on_press(|_, _, cx| cx.stop_propagation())
                             .map(|row| {
                             if needs_sign_in {
                                 row.child(
                                     button(SharedString::from(format!("pm-reauth-{key}")), Btn::Primary)
                                         .child(tr("Sign in again"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                        .on_press(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
                                             this.reauthenticate(&action, cx, window);
                                         })),
@@ -1584,7 +1586,7 @@ impl ProfileSwitcherModal {
                                         if armed { colors::white() } else { colors::red_light() },
                                     ))
                                     .child(if armed { tr("Click again to sign out") } else { tr("Sign out") })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         if this.armed_profile.as_deref() == Some(action_key.as_str()) {
                                             // Revokes the token and forgets the saved profile.
@@ -1599,7 +1601,7 @@ impl ProfileSwitcherModal {
                                 row.child(
                                     button(SharedString::from(format!("pm-switch-{key}")), Btn::Plain)
                                         .child(if has_session { tr("Switch") } else { tr("Continue") })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_press(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.switch_to_profile(action.clone(), cx);
                                         })),
@@ -1610,7 +1612,7 @@ impl ProfileSwitcherModal {
                             row.child(if armed {
                                 button(SharedString::from(format!("pm-forget-{key}")), Btn::DangerArmed)
                                     .child(tr("Forget"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.forget_profile(&forget, cx);
                                     }))
@@ -1621,7 +1623,7 @@ impl ProfileSwitcherModal {
                                     IconName::Trash2,
                                     colors::text_muted(),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_press(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.arm_profile(forget_key.clone(), cx);
                                 }))
@@ -1659,11 +1661,11 @@ impl ProfileSwitcherModal {
             .flex_col()
             .gap(px(8.))
             .child(
-                section_header(tr("SERVERS")).child(
+                section_header(tr("Servers")).child(
                     button("pm-add-server-btn", Btn::Plain)
                         .child(icon(IconName::Plus, 13., colors::text_primary()))
                         .child(tr("Add server"))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_press(cx.listener(|this, _, window, cx| {
                             this.open_server_form(None, window, cx);
                         })),
                 ),
@@ -1774,7 +1776,7 @@ impl ProfileSwitcherModal {
                             button(SharedString::from(format!("srv-dash-{sid}")), Btn::Plain)
                                 .child(icon(IconName::Activity, 13., colors::text_primary()))
                                 .child(tr("Dashboard"))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_press(cx.listener(|this, _, _, cx| {
                                     this.app_state.update(cx, |s, cx| {
                                         s.active_modal = Some(ActiveModal::ServerDashboard);
                                         cx.notify();
@@ -1786,7 +1788,7 @@ impl ProfileSwitcherModal {
                         r.child(
                             button(SharedString::from(format!("srv-signin-{sid}")), Btn::Primary)
                                 .child(tr("Sign in"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_press(cx.listener(move |this, _, _, cx| {
                                     this.select_target_server(sign_in_srv.clone(), true, cx);
                                 })),
                         )
@@ -1797,7 +1799,7 @@ impl ProfileSwitcherModal {
                             IconName::Edit3,
                             colors::text_secondary(),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_press(cx.listener(move |this, _, window, cx| {
                             this.open_server_form(Some(edit_srv.clone()), window, cx);
                         })),
                     )
@@ -1866,9 +1868,9 @@ impl ProfileSwitcherModal {
             .flex_col()
             .gap(px(8.))
             .child(
-                section_header(tr("UNIFIED LIBRARY")).child(
+                section_header(tr("Unified library")).child(
                     switch("pm-unified-toggle", enabled)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.app_state
                                 .update(cx, |s, cx| s.set_federation_enabled(!enabled, cx));
                             cx.notify();
@@ -1910,7 +1912,7 @@ impl ProfileSwitcherModal {
                             .when(!is_primary, |r| {
                                 r.cursor(CursorStyle::PointingHand)
                                     .hover(|s| s.bg(colors::pill_hover()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_press(cx.listener(move |this, _, _, cx| {
                                         if this.is_logging_in {
                                             return;
                                         }
@@ -1991,7 +1993,7 @@ impl ProfileSwitcherModal {
                                             } else {
                                                 tr("Choose profile")
                                             })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_press(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 if this.is_logging_in {
                                                     return;
@@ -2104,7 +2106,7 @@ impl ProfileSwitcherModal {
                                 .text_size(px(ft(12.)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(if selected { colors::on_accent() } else { colors::text_secondary() })
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_press(cx.listener(move |this, _, _, cx| {
                                     this.select_target_server(sc.clone(), false, cx);
                                 }))
                                 .child(label)
@@ -2151,7 +2153,7 @@ impl ProfileSwitcherModal {
                         .child(
                             button("pm-flip-link", Btn::Plain)
                                 .child(flip)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_press(cx.listener(move |this, _, _, cx| {
                                     if this.is_logging_in {
                                         return;
                                     }
@@ -2199,7 +2201,7 @@ impl ProfileSwitcherModal {
                             .flex_col()
                             .items_center()
                             .gap(px(8.))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_press(cx.listener(move |this, _, window, cx| {
                                 if this.is_logging_in {
                                     return;
                                 }
@@ -2308,7 +2310,7 @@ impl ProfileSwitcherModal {
                         button("pm-open-manual", Btn::Plain)
                             .child(icon(IconName::User, 13., colors::text_secondary()))
                             .child(tr("Use a username and password"))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_press(cx.listener(|this, _, window, cx| {
                                 this.error_msg = None;
                                 this.mode = ProfileViewMode::ManualLogin;
                                 this.manual_user_input.update(cx, |i, cx| {
@@ -2322,7 +2324,7 @@ impl ProfileSwitcherModal {
                         button("pm-open-quick-connect", Btn::Plain)
                             .child(icon(IconName::Smartphone, 13., colors::text_secondary()))
                             .child(tr("Use Quick Connect"))
-                            .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
+                            .on_press(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
                     ),
             )
             .child(
@@ -2379,7 +2381,7 @@ impl ProfileSwitcherModal {
                 col.child(
                     button("pm-qc-retry", Btn::Primary)
                         .child(tr("Get a new code"))
-                        .on_click(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
+                        .on_press(cx.listener(|this, _, _, cx| this.start_quick_connect(cx))),
                 )
             })
     }
@@ -2434,7 +2436,7 @@ impl ProfileSwitcherModal {
                 button("pm-pw-submit", Btn::Primary)
                     .px(px(28.))
                     .child(if self.is_logging_in { tr("Signing in…") } else { tr("Sign in") })
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_password_login(cx))),
+                    .on_press(cx.listener(|this, _, _, cx| this.submit_password_login(cx))),
             )
             .into_any_element()
     }
@@ -2453,7 +2455,7 @@ impl ProfileSwitcherModal {
                     button("pm-man-go", Btn::Primary)
                         .px(px(24.))
                         .child(if self.is_logging_in { tr("Signing in…") } else { tr("Sign in") })
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_manual_login(cx))),
+                        .on_press(cx.listener(|this, _, _, cx| this.submit_manual_login(cx))),
                 ),
             )
     }
@@ -2506,14 +2508,14 @@ impl ProfileSwitcherModal {
                             d.child(
                                 button("pm-confirm-del-srv", Btn::DangerArmed)
                                     .child(tr("Click again to remove"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.remove_target_server(cx))),
+                                    .on_press(cx.listener(|this, _, _, cx| this.remove_target_server(cx))),
                             )
                         } else {
                             d.child(
                                 button("pm-del-srv", Btn::Danger)
                                     .child(icon(IconName::Trash2, 13., colors::red_light()))
                                     .child(tr("Remove server"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_press(cx.listener(|this, _, _, cx| {
                                         this.delete_confirm_server_id =
                                             this.target_server.as_ref().map(|s| s.id.clone());
                                         cx.notify();
@@ -2531,7 +2533,7 @@ impl ProfileSwitcherModal {
                             } else {
                                 tr("Add server")
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.save_new_or_edited_server(is_edit, cx);
                             })),
                     ),
