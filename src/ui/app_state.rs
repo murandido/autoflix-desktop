@@ -244,6 +244,8 @@ pub enum ActiveModal {
     },
     /// Item id and the server it is on.
     MediaInfo(String, Option<String>),
+    /// Smaller copies of a title already in the library, and the server it is on.
+    Copies { item_id: String, title: String, origin: Option<String> },
     /// Closing now would throw away a conversion this computer is making.
     CloseWhileConverting,
 }

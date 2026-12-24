@@ -110,6 +110,9 @@ pub struct ImportVersion {
 pub struct Estimate {
     /// Whether this server makes smaller versions at all.
     pub available: bool,
+    /// How many files it covers, for something already in the library.
+    #[serde(default)]
+    pub titles: usize,
     /// Whether a computer with the app open may make them instead.
     #[serde(default)]
     pub pc: bool,
@@ -126,6 +129,11 @@ pub struct VersionEstimate {
     pub size: Option<u64>,
     /// Why the server wouldn't make this one.
     pub skipped: Option<String>,
+    /// How many files it would be made of, and how long they are together, in seconds.
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub duration: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -141,12 +149,20 @@ pub struct ImportJob {
     /// The smaller versions wait for a computer with the app open.
     #[serde(default)]
     pub prefer_pc: bool,
+    /// Where it came from; nothing for what was in the library all along.
+    #[serde(default)]
+    url: Option<serde::de::IgnoredAny>,
 }
 
 impl ImportJob {
     /// The original is in and so is every version asked for.
     pub fn is_settled(&self) -> bool {
         self.status.is_finished() && self.versions.iter().all(|v| v.status.is_finished())
+    }
+
+    /// Whether only smaller versions were asked for, of a title that was already there.
+    pub fn was_in_library(&self) -> bool {
+        self.url.is_none()
     }
 
     /// Whether `v` waits for a computer to make it.
@@ -223,12 +239,38 @@ impl ImportClient {
         Ok(Some(accepted(resp).await?.json().await?))
     }
 
+    /// What smaller versions of a film, episode, season or series already there would take.
+    pub async fn estimate_copies(&self, item: &str) -> Result<Estimate> {
+        let body = serde_json::json!({ "item": item });
+        let req = self.request(Method::POST, "library/estimate").timeout(Duration::from_secs(40)).json(&body);
+        Ok(known(req.send().await?).await?.json().await?)
+    }
+
+    /// Puts the smaller versions still missing in the line; how many titles that was.
+    pub async fn add_copies(&self, item: &str, versions: &[VersionKind], prefer_pc: bool) -> Result<usize> {
+        #[derive(Deserialize)]
+        struct Added {
+            added: usize,
+        }
+        let body = serde_json::json!({ "item": item, "versions": versions, "prefer_pc": prefer_pc });
+        let req = self.request(Method::POST, "library/copies").timeout(Duration::from_secs(40)).json(&body);
+        Ok(known(req.send().await?).await?.json::<Added>().await?.added)
+    }
+
     /// Cancels an import under way, or takes a finished one off the list.
     pub async fn remove(&self, id: &str) -> Result<()> {
         let path = format!("imports/{}", urlencoding::encode(id));
         accepted(self.request(Method::DELETE, &path).send().await?).await?;
         Ok(())
     }
+}
+
+/// [`accepted`], for something an older server doesn't know.
+async fn known(resp: Response) -> Result<Response> {
+    if resp.status() == StatusCode::NOT_FOUND {
+        bail!(tr("This server can't make copies of what is already in the library"));
+    }
+    accepted(resp).await
 }
 
 /// `resp` when it succeeded, else the reason the service gave.

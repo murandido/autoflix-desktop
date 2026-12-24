@@ -87,6 +87,7 @@ pub fn render_context_menu(
         + (in_continue_watching as u8)
         + (in_next_up as u8)
         + if show_admin { 4u8 } else { 0 }
+        + (show_admin && can_watch) as u8
         + (show_media_info as u8)
         + (!hide_copy_url as u8)
         + versions.len().min(20) as u8;
@@ -280,6 +281,21 @@ pub fn render_context_menu(
                             });
                         },
                     ))
+                })
+                .when(show_admin && can_watch, |col| {
+                    let st = entity.clone();
+                    let modal = ActiveModal::Copies {
+                        item_id: admin_id.clone(),
+                        title: item.title.clone(),
+                        origin: admin_origin.clone(),
+                    };
+                    col.child(ctx_row("ctx-copies", IconName::Layers, tr("Make smaller copies"), move |cx| {
+                        st.update(cx, |s, cx| {
+                            s.context_menu = None;
+                            s.active_modal = Some(modal.clone());
+                            cx.notify();
+                        });
+                    }))
                 })
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-edit-images",

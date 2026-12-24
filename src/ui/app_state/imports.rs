@@ -55,6 +55,7 @@ impl CrustyFinState {
                         let now = arrived(&jobs);
                         fresh = jobs
                             .iter()
+                            .filter(|j| !j.was_in_library())
                             .filter(|j| now.contains(&(j.id.clone(), None)) && !seen.contains(&(j.id.clone(), None)))
                             .map(|j| j.media.label())
                             .collect();

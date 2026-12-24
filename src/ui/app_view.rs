@@ -33,6 +33,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::key_nav;
 use crate::ui::modals::{
     close_modal::CloseModal,
+    copies_modal::CopiesModal,
     dashboard_modal::ServerDashboardModal,
     edit_images_modal::EditImagesModal,
     edit_metadata_modal::EditMetadataModal,
@@ -65,6 +66,7 @@ enum MountedModal {
     EditMetadata(Entity<EditMetadataModal>),
     MediaInfo(Entity<MediaInfoModal>),
     Close(Entity<CloseModal>),
+    Copies(Entity<CopiesModal>),
 }
 
 /// Which page is showing: a view, and what is open in it.
@@ -458,6 +460,9 @@ impl CrustyFinApp {
                 ActiveModal::MediaInfo(item_id, origin) => {
                     MountedModal::MediaInfo(cx.new(|cx| MediaInfoModal::new(st, item_id, origin, cx)))
                 }
+                ActiveModal::Copies { item_id, title, origin } => {
+                    MountedModal::Copies(cx.new(|cx| CopiesModal::new(st, item_id, title, origin, cx)))
+                }
                 ActiveModal::CloseWhileConverting => MountedModal::Close(cx.new(|_| CloseModal::new(st))),
             }
         });
@@ -633,6 +638,7 @@ impl CrustyFinApp {
                 | Some(MountedModal::QuickSearch(_))
                 | Some(MountedModal::MediaInfo(_))
                 | Some(MountedModal::Close(_))
+                | Some(MountedModal::Copies(_))
                 | None => false,
             };
             if backed_out {
@@ -663,6 +669,7 @@ impl CrustyFinApp {
             | ActiveModal::EditImages { .. }
             | ActiveModal::EditMetadata { .. }
             | ActiveModal::CloseWhileConverting
+            | ActiveModal::Copies { .. }
             | ActiveModal::MediaInfo(..) => {
                 s.active_modal = None;
                 cx.notify();
@@ -1540,6 +1547,7 @@ impl Render for CrustyFinApp {
                     MountedModal::EditMetadata(m) => m.clone().into_any_element(),
                     MountedModal::MediaInfo(m) => m.clone().into_any_element(),
                     MountedModal::Close(m) => m.clone().into_any_element(),
+                    MountedModal::Copies(m) => m.clone().into_any_element(),
                 })
                 // The search shows what is chosen itself.
                 .when(!matches!(mounted, MountedModal::QuickSearch(_)), |root| {

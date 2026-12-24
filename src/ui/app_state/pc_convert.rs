@@ -89,6 +89,19 @@ impl CrustyFinState {
         self.pc_convert.hold
     }
 
+    /// Follows what was just put in the line on the signed-in server, and starts on it.
+    pub fn follow_new_copies(&mut self, cx: &mut Context<Self>) {
+        self.look_for_conversions();
+        let Some(client) = self.conversion_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let asked = client.clone();
+            if let Ok(jobs) = crate::tokio_rt::run_tokio(async move { asked.list().await }).await {
+                let _ = this.update(cx, |state, cx| state.follow_imports(client, &jobs, cx));
+            }
+        })
+        .detach();
+    }
+
     /// Looks for work soon, as after adding an import.
     pub fn look_for_conversions(&mut self) {
         self.pc_convert.next_look = None;
