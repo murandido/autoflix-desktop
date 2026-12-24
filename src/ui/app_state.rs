@@ -190,6 +190,7 @@ pub enum ActiveModal {
     Settings(SettingsTab),
     QuickSearch,
     ServerDashboard,
+    Import,
     /// `origin`: the server the item is on (`None` for the signed-in server).
     EditImages {
         item_id: String,

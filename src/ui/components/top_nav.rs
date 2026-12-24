@@ -475,6 +475,25 @@ pub fn render_top_nav(
                         )
                         .child(div().max_w(px(metrics.s(if compact { 70. } else { 110. }))).truncate().child(ellipsis(username)))
                 })
+                .when(state.is_admin_for(None) == Some(true), |row| {
+                    let st = entity.clone();
+                    row.child(nav_pill(
+                        "nav-import-btn",
+                        IconName::CloudDownload,
+                        tr("Import"),
+                        false,
+                        pill_h,
+                        metrics.t(12.),
+                        scale,
+                        compact,
+                        move |cx| {
+                            st.update(cx, |s, cx| {
+                                s.active_modal = Some(ActiveModal::Import);
+                                cx.notify();
+                            });
+                        },
+                    ))
+                })
                 .child({
                     let st = entity;
                     let st_hover = transitions::is_hover_animated("nav-settings-btn");

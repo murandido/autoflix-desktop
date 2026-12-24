@@ -34,6 +34,7 @@ use crate::ui::modals::{
     dashboard_modal::ServerDashboardModal,
     edit_images_modal::EditImagesModal,
     edit_metadata_modal::EditMetadataModal,
+    import_modal::ImportModal,
     media_info_modal::MediaInfoModal,
     profile_switcher_modal::ProfileSwitcherModal,
     search_modal::QuickSearchModal,
@@ -59,6 +60,7 @@ enum MountedModal {
     Settings(Entity<SettingsModal>),
     QuickSearch(Entity<QuickSearchModal>),
     ServerDashboard(Entity<ServerDashboardModal>),
+    Import(Entity<ImportModal>),
     EditImages(Entity<EditImagesModal>),
     EditMetadata(Entity<EditMetadataModal>),
     MediaInfo(Entity<MediaInfoModal>),
@@ -424,6 +426,7 @@ impl CrustyFinApp {
                 ActiveModal::ServerDashboard => {
                     MountedModal::ServerDashboard(cx.new(|cx| ServerDashboardModal::new(st, cx)))
                 }
+                ActiveModal::Import => MountedModal::Import(cx.new(|cx| ImportModal::new(st, cx))),
                 ActiveModal::EditImages {
                     item_id,
                     item_name,
@@ -632,6 +635,7 @@ impl CrustyFinApp {
                 Some(MountedModal::EditMetadata(m)) => m.update(cx, |m, cx| m.back_out(cx)),
                 Some(MountedModal::StartupWizard(_))
                 | Some(MountedModal::QuickSearch(_))
+                | Some(MountedModal::Import(_))
                 | Some(MountedModal::MediaInfo(_))
                 | None => false,
             };
@@ -660,6 +664,7 @@ impl CrustyFinApp {
             ActiveModal::Settings(_) => s.dismiss_settings_modal(cx),
             ActiveModal::QuickSearch
             | ActiveModal::ServerDashboard
+            | ActiveModal::Import
             | ActiveModal::EditImages { .. }
             | ActiveModal::EditMetadata { .. }
             | ActiveModal::MediaInfo(..) => {
@@ -887,6 +892,7 @@ impl Render for CrustyFinApp {
                 Some(MountedModal::StartupWizard(w)) => w.read(cx).focus_initial(window, cx),
                 Some(MountedModal::ProfileSwitcher(p)) => p.read(cx).focus_initial(window, cx),
                 Some(MountedModal::QuickSearch(q)) => q.read(cx).focus_input(window, cx),
+                Some(MountedModal::Import(m)) => m.read(cx).focus_initial(window, cx),
                 _ => {}
             }
         } else if self.needs_root_focus
@@ -1649,6 +1655,7 @@ impl Render for CrustyFinApp {
                     MountedModal::Settings(m) => m.clone().into_any_element(),
                     MountedModal::QuickSearch(m) => m.clone().into_any_element(),
                     MountedModal::ServerDashboard(m) => m.clone().into_any_element(),
+                    MountedModal::Import(m) => m.clone().into_any_element(),
                     MountedModal::EditImages(m) => m.clone().into_any_element(),
                     MountedModal::EditMetadata(m) => m.clone().into_any_element(),
                     MountedModal::MediaInfo(m) => m.clone().into_any_element(),

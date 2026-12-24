@@ -699,7 +699,7 @@ impl JellyfinService {
             .with_context(|| format!("{} failed: the server sent an unexpected response", op))
     }
 
-    fn auth_headers(server_url: &str, token: Option<&str>) -> HeaderMap {
+    pub(crate) fn auth_headers(server_url: &str, token: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();
         let dev_id = Self::sanitize_header_val(&crate::backend::normalizer::client_device_id(server_url));
         let dev_name = Self::sanitize_header_val(crate::backend::normalizer::client_device_name());
