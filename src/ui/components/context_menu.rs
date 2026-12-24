@@ -297,6 +297,21 @@ pub fn render_context_menu(
                         });
                     }))
                 })
+                .when(show_admin && can_watch, |col| {
+                    let st = entity.clone();
+                    let modal = ActiveModal::Subtitles {
+                        item_id: admin_id.clone(),
+                        title: item.title.clone(),
+                        origin: admin_origin.clone(),
+                    };
+                    col.child(ctx_row("ctx-subtitles", IconName::Subtitles, tr("Subtitle files"), move |cx| {
+                        st.update(cx, |s, cx| {
+                            s.context_menu = None;
+                            s.active_modal = Some(modal.clone());
+                            cx.notify();
+                        });
+                    }))
+                })
                 .when(show_admin, |col| col.child(ctx_row(
                     "ctx-edit-images",
                     IconName::Image,

@@ -12,5 +12,6 @@ pub mod models;
 pub mod mpv_runner;
 pub mod normalizer;
 pub mod pc_convert;
+pub mod subtitles;
 pub mod uploads;
 pub mod wake_lock;

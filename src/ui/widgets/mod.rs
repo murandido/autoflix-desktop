@@ -7,6 +7,7 @@ pub mod hover_info;
 pub mod media_card;
 pub mod motion;
 pub mod scroll_controls;
+pub mod subtitle_picks;
 pub mod switch;
 pub mod tape;
 pub mod text_input;

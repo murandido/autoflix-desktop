@@ -185,6 +185,11 @@ impl ImportJob {
     }
 }
 
+#[derive(Deserialize)]
+struct Started {
+    id: String,
+}
+
 #[derive(Clone)]
 pub struct ImportClient {
     http: reqwest::Client,
@@ -228,18 +233,14 @@ impl ImportClient {
             .context(tr("The import service sent an unexpected answer"))
     }
 
-    pub async fn add(&self, url: &str, media: &ImportMedia, versions: &[VersionKind], prefer_pc: bool) -> Result<()> {
+    /// Starts a download; the import it becomes.
+    pub async fn add(&self, url: &str, media: &ImportMedia, versions: &[VersionKind], prefer_pc: bool) -> Result<String> {
         let body = serde_json::json!({ "url": url, "media": media, "versions": versions, "prefer_pc": prefer_pc });
-        accepted(self.request(Method::POST, "imports").json(&body).send().await?).await?;
-        Ok(())
+        Ok(accepted(self.request(Method::POST, "imports").json(&body).send().await?).await?.json::<Started>().await?.id)
     }
 
     /// Announces a file this computer will send; the import it becomes.
     pub async fn start_upload(&self, name: &str, size: u64, media: &ImportMedia, versions: &[VersionKind], prefer_pc: bool) -> Result<String> {
-        #[derive(Deserialize)]
-        struct Started {
-            id: String,
-        }
         let body = serde_json::json!({ "name": name, "size": size, "media": media, "versions": versions, "prefer_pc": prefer_pc });
         let resp = self.request(Method::POST, "uploads").json(&body).send().await?;
         if resp.status() == StatusCode::NOT_FOUND {

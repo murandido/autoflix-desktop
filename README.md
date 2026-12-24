@@ -19,6 +19,8 @@ ser usado do sofá com um teclado sem fio.
   ou 1080p leve, com a estimativa de espaço antes de importar.
 - **Enviar do computador**: arrasta-se um vídeo, ou a pasta de uma temporada, para a tela Importar. O
   envio retoma do mesmo ponto se a rede cair ou o app fechar.
+- **Legendas**: vão junto com o vídeo na importação ou entram depois, pelo menu do título, em um filme,
+  um episódio ou uma série inteira. Aceita `.srt`, `.ass`, `.ssa` e `.vtt`.
 - **Player próprio** (libmpv), com troca de qualidade sem perder o ponto, pular abertura, próximo episódio, picture-in-picture, legendas
   ajustáveis e retomada de onde parou. Também abre em players externos: MPV, VLC, Celluloid e outros.
 - **Vários servidores** juntos em uma biblioteca só, música, TV ao vivo e pessoas do elenco.

@@ -7,6 +7,7 @@ use crate::ui::theme::DisplayMetrics;
 
 pub mod close_modal;
 pub mod copies_modal;
+pub mod subtitles_modal;
 pub mod dashboard_modal;
 pub mod edit_images_modal;
 pub mod edit_metadata_modal;

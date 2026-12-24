@@ -1,6 +1,7 @@
 //! Adds films and episodes to the server from a link or from this computer, and follows the server's downloads.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -15,6 +16,7 @@ use crate::backend::imports::{
 use crate::backend::jellyfin::user_facing_error;
 use crate::i18n::{tr, trf};
 use crate::backend::pc_convert::Phase;
+use crate::backend::subtitles::{SubtitleFile, beside, subtitles_in};
 use crate::backend::uploads::{Upload, local_video, videos_in};
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::app_state::pc_convert::Hold;
@@ -26,6 +28,7 @@ use crate::ui::theme::{DisplayMetrics, colors, format_bytes, hover_pill_layer, l
 use crate::ui::transitions;
 use crate::ui::widgets::button::{On, button};
 use crate::ui::widgets::ellipsis_text::ellipsis;
+use crate::ui::widgets::subtitle_picks::{Pick, subtitle_picks};
 use crate::ui::widgets::switch::{card_detail, switch};
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
 
@@ -58,6 +61,8 @@ pub struct ImportPage {
     episode: Entity<TextInput>,
     /// Several episodes chosen at once, in place of the link and the numbers.
     picked: Vec<Picked>,
+    /// Subtitle files to go along.
+    subtitles: Vec<SubtitleFile>,
     /// The title last filled in from the link; one the user typed is never replaced.
     guessed_title: String,
     /// The smaller versions to keep along with the original.
@@ -117,6 +122,7 @@ impl ImportPage {
             season,
             episode,
             picked: Vec::new(),
+            subtitles: Vec::new(),
             guessed_title: String::new(),
             versions: Vec::new(),
             on_pc: true,
@@ -204,7 +210,18 @@ impl ImportPage {
     fn take_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         cx.notify();
         let files = videos_in(paths);
+        let found = files.iter().flat_map(|f| beside(f)).chain(subtitles_in(paths));
+        let found: Vec<SubtitleFile> = found.collect();
+        if !files.is_empty() {
+            self.subtitles.clear();
+        }
+        for s in found {
+            if !self.subtitles.iter().any(|o| o.path == s.path) {
+                self.subtitles.push(s);
+            }
+        }
         match files.as_slice() {
+            [] if !self.subtitles.is_empty() => self.form_error = None,
             [] => self.form_error = Some(tr("There is no video in what you chose").to_string()),
             [file] => {
                 self.picked.clear();
@@ -328,6 +345,33 @@ impl ImportPage {
         }
     }
 
+    /// Which of the videos about to go `s` is for.
+    fn video_of(&self, s: &SubtitleFile, wanted: &[(Source, ImportMedia)]) -> Option<usize> {
+        if wanted.len() == 1 {
+            return Some(0);
+        }
+        wanted.iter().position(|(source, media)| {
+            let named = matches!(source, Source::File(f) if s.is_for(f));
+            let numbered = matches!(media, ImportMedia::Episode { season, episode, .. } if s.episode == Some((*season, *episode)));
+            named || numbered
+        })
+    }
+
+    /// The subtitles of each video, in the same order.
+    fn share_subtitles(&self, wanted: &[(Source, ImportMedia)]) -> Result<Vec<Vec<SubtitleFile>>, String> {
+        let mut shared = vec![Vec::<SubtitleFile>::new(); wanted.len()];
+        for s in &self.subtitles {
+            let Some(i) = self.video_of(s, wanted) else {
+                return Err(trf("No episode matches the subtitle {}", &[&s.name()]));
+            };
+            if shared[i].iter().any(|o| o.same_kind(s)) {
+                return Err(trf("{} has the same language as another subtitle of this video", &[&s.name()]));
+            }
+            shared[i].push(s.clone());
+        }
+        Ok(shared)
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.sending {
             return;
@@ -337,6 +381,13 @@ impl ImportPage {
             Ok(form) => form,
             Err(e) => {
                 self.form_error = Some(e.to_string());
+                return;
+            }
+        };
+        let shared = match self.share_subtitles(&wanted) {
+            Ok(s) => s,
+            Err(e) => {
+                self.form_error = Some(e);
                 return;
             }
         };
@@ -366,22 +417,37 @@ impl ImportPage {
             }
             let mut added = Vec::new();
             let mut res = Ok(());
-            for (source, media) in wanted {
+            let mut without_subtitle = None;
+            for ((source, media), subtitles) in wanted.into_iter().zip(shared) {
                 let (client, versions, server) = (client.clone(), versions.clone(), server.clone());
                 let one = crate::tokio_rt::run_tokio(async move {
+                    // The video goes even if one of its subtitles can't.
+                    let attach = async |job: &str| {
+                        for s in &subtitles {
+                            client.attach_subtitle(job, s).await?;
+                        }
+                        anyhow::Ok(())
+                    };
                     let path = match source {
-                        Source::Link(link) => return client.add(&link, &media, &versions, on_pc).await.map(|()| None),
+                        Source::Link(link) => {
+                            let job = client.add(&link, &media, &versions, on_pc).await?;
+                            return Ok((None, attach(&job).await.err()));
+                        }
                         Source::File(path) => path,
                     };
                     // Read before it is announced: a file that can't be read leaves nothing behind.
                     let mut upload = Upload::new(server, String::new(), path)?;
                     let name = file_name(&upload.path);
                     upload.job = client.start_upload(&name, upload.size, &media, &versions, on_pc).await?;
-                    Ok(Some(upload))
+                    let failed = attach(&upload.job).await.err();
+                    Ok((Some(upload), failed))
                 })
                 .await;
                 match one {
-                    Ok(upload) => added.extend(upload),
+                    Ok((upload, failed)) => {
+                        added.extend(upload);
+                        without_subtitle = failed.or(without_subtitle);
+                    }
                     // The others go on; the last reason is shown, and what failed stays in the form.
                     Err(e) => res = Err(e),
                 }
@@ -390,6 +456,10 @@ impl ImportPage {
                 this.sending = false;
                 this.picked.retain(|p| !added.iter().any(|u: &Upload| u.path == p.path));
                 this.app_state.update(cx, |s, cx| added.into_iter().for_each(|u| s.add_upload(u, cx)));
+                if let Some(e) = without_subtitle {
+                    let text = trf("The video went without its subtitle: {}", &[&user_facing_error(&e)]);
+                    this.app_state.update(cx, |s, cx| s.show_toast(text, true, cx));
+                }
                 match res {
                     Ok(()) => {
                         this.app_state.update(cx, |s, _| s.look_for_conversions());
@@ -408,6 +478,7 @@ impl ImportPage {
 
     /// Clears the form; for a series, keeps it ready for the next episode.
     fn after_adding(&mut self, several: bool, cx: &mut Context<Self>) {
+        self.subtitles.clear();
         self.link.update(cx, |i, cx| i.clear(cx));
         if self.is_episode && !several {
             // Kept as if typed, so the next link doesn't rename the series.
@@ -566,6 +637,7 @@ impl ImportPage {
                         .child(div().w(px(small)).child(field(tr("Episode"), &self.episode, metrics, window, cx))),
                 )
             })
+            .when(!self.subtitles.is_empty(), |form| form.child(self.render_subtitles(metrics, cx)))
             .child(self.render_versions(metrics, cx))
             .when_some(self.form_error.clone(), |form, e| form.child(notice(e, metrics)))
             .child(
@@ -581,6 +653,21 @@ impl ImportPage {
                     move |_, _, cx| this.update(cx, |this, cx| this.submit(cx)),
                 )),
             )
+    }
+
+    fn render_subtitles(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let on_pick = Rc::new(move |pick: Pick, cx: &mut gpui::App| {
+            this.update(cx, |this, cx| {
+                pick.apply(&mut this.subtitles);
+                this.form_error = None;
+                cx.notify();
+            })
+        });
+        div()
+            .mb(px(metrics.d(24.)))
+            .child(div().mb(px(metrics.d(6.))).text_size(px(metrics.d(26.))).child(tr("Subtitles that go along")))
+            .child(subtitle_picks(&self.subtitles, |_| None, metrics, on_pick))
     }
 
     /// The episodes chosen, as their names were understood.
@@ -600,6 +687,7 @@ impl ImportPage {
                     .child(button("import-unpick", None, tr("Clear"), On::Page, false, metrics, move |_, _, cx| {
                         this.update(cx, |this, cx| {
                             this.picked.clear();
+                            this.subtitles.clear();
                             this.form_error = None;
                             cx.notify();
                         })
