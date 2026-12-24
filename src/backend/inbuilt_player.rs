@@ -140,6 +140,12 @@ type FnMpvRenderContextRender =
 type FnMpvRenderContextFree = unsafe extern "C" fn(*mut MpvRenderContext);
 
 struct LibMpvApi {
+    /// Never unloaded on Unix: threads started by libmpv or its dependencies can outlive
+    /// `mpv_terminate_destroy`, and unmapping their code crashes the app when a player closes.
+    /// Loading it again only returns the copy already in memory.
+    #[cfg(unix)]
+    _lib: std::mem::ManuallyDrop<Library>,
+    #[cfg(not(unix))]
     _lib: Library,
     client_api_version: FnMpvClientApiVersion,
     error_string: FnMpvErrorString,
@@ -279,6 +285,9 @@ impl LibMpvApi {
                     FnMpvRenderContextRender
                 ),
                 render_context_free: sym!(b"mpv_render_context_free\0", FnMpvRenderContextFree),
+                #[cfg(unix)]
+                _lib: std::mem::ManuallyDrop::new(lib),
+                #[cfg(not(unix))]
                 _lib: lib,
             }))
         }
@@ -2436,6 +2445,18 @@ mod tests {
             first_that_loads([], load).unwrap_err().to_string(),
             LIBMPV_NOT_INSTALLED
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn libmpv_stays_mapped_after_its_last_user_is_dropped() {
+        let Some((lib_path, _)) = crate::backend::mpv_runner::find_libmpv_library() else {
+            eprintln!("skipped: libmpv is not installed");
+            return;
+        };
+        drop(LibMpvApi::load(&lib_path).expect("libmpv loads"));
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        assert!(maps.contains("libmpv.so"), "libmpv was unloaded");
     }
 
     #[test]
