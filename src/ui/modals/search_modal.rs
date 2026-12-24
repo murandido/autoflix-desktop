@@ -76,6 +76,7 @@ impl QuickSearchModal {
             seen.extend(copies);
             if q.is_empty()
                 || item.title.to_lowercase().contains(&q)
+                || item.original_title.as_deref().is_some_and(|t| t.to_lowercase().contains(&q))
                 || item.genres.iter().any(|g| g.to_lowercase().contains(&q))
                 || item
                     .album_artist

@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Everything from the keyboard**: the arrows, Enter and Esc reach every page, dialog and player menu, and going back returns to where you were. In the player, `A` opens the audio menu.
 - **Import page**: add movies and episodes to the server from an HTTP link, with their progress. Each import can also keep a 720p or a light 1080p copy, made by the server, with an estimate of the extra space.
 - **Quality menu in the player**: switch between the original and its smaller copies with the button or `Q`, keeping the position, audio, subtitles, volume and speed.
+- **Search by original title**: a title is found by its original name too, not only the translated one.
 - **Label on pause**: the title, the time left and when it ends.
 - **Brazilian Portuguese**: **Settings → Home & Interface → Interface language** now offers Português (Brasil). In **Info on hover**, a Portuguese dub reads "Dublado" and the original language with Portuguese subtitles "Legendado"; times read in 24 hours.
 
