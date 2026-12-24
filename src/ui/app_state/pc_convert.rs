@@ -73,6 +73,11 @@ impl CrustyFinState {
         }
     }
 
+    /// Whether the card is still being tried out.
+    pub fn looking_for_card(&self) -> bool {
+        matches!(self.pc_convert.card, Looked::Looking)
+    }
+
     fn usual_speed(&self) -> Option<f64> {
         let speed = self.cache.get_setting(SPEED_KEY).ok()??.parse::<f64>().ok()?;
         (speed.is_finite() && speed > 0.0).then_some(speed)
@@ -178,7 +183,7 @@ impl CrustyFinState {
         if self.pc_convert.running.is_some() || self.pc_convert.closing {
             return;
         }
-        let work = Work::new();
+        let work = Work::new(self.sent_originals());
         work.set_paused(self.pc_convert.hold.is_some());
         let mut awake = WakeLockGuard::new();
         awake.set(WakeMode::System);
@@ -196,7 +201,7 @@ impl CrustyFinState {
                     Ok(None) => {}
                     Err(e) => log::info!("conversions stopped: {e:#}"),
                 }
-                if state.active_modal == Some(ActiveModal::CloseWhileConverting) && !state.pc_convert.closing {
+                if state.active_modal == Some(ActiveModal::CloseWhileConverting) && !state.pc_convert.closing && !state.is_uploading() {
                     state.active_modal = None;
                 }
                 cx.notify();
@@ -205,10 +210,10 @@ impl CrustyFinState {
         .detach();
     }
 
-    /// Asks before closing, when that would throw a conversion away. True when it is fine to go.
+    /// Asks before closing on a conversion or on files being sent. True when it is fine to go.
     pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         let busy = self.pc_convert.running.as_ref().is_some_and(|r| r.work.now().is_some());
-        if !busy || self.pc_convert.closing {
+        if !(busy || self.is_uploading()) || self.pc_convert.closing {
             return true;
         }
         self.active_modal = Some(ActiveModal::CloseWhileConverting);
@@ -216,12 +221,21 @@ impl CrustyFinState {
         false
     }
 
-    /// Stops converting for good. The conversion is over once [`Self::is_converting`] is false.
+    /// Stops converting and sending for good. It is over once [`Self::is_busy`] is false.
     pub fn stop_converting_to_close(&mut self) {
         self.pc_convert.closing = true;
         if let Some(r) = &self.pc_convert.running {
             r.work.stop();
         }
+        self.stop_uploading();
+    }
+
+    pub(super) fn is_closing(&self) -> bool {
+        self.pc_convert.closing
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.is_converting() || self.is_uploading()
     }
 
     pub fn is_converting(&self) -> bool {

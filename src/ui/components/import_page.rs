@@ -1,21 +1,24 @@
-//! Adds a film or an episode to the server from a link, and follows the server's downloads.
+//! Adds films and episodes to the server from a link or from this computer, and follows the server's downloads.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Context, CursorStyle, Entity, Focusable, IntoElement, SharedString, Subscription, Window, div,
+    Context, CursorStyle, Entity, ExternalPaths, Focusable, IntoElement, PathPromptOptions, SharedString, Subscription, Window, div,
     prelude::*, px, relative,
 };
 
 use crate::backend::imports::{
     Estimate, ImportClient, ImportJob, ImportMedia, ImportStatus, ImportVersion, VersionKind,
-    VersionStatus, guess_from_link,
+    VersionStatus, guess_from_link, guess_from_name,
 };
 use crate::backend::jellyfin::user_facing_error;
 use crate::i18n::{tr, trf};
 use crate::backend::pc_convert::Phase;
+use crate::backend::uploads::{Upload, local_video, videos_in};
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::app_state::pc_convert::Hold;
+use crate::ui::app_state::uploads::SendState;
 use crate::ui::components::label::printed_title;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::key_nav::KeyNav;
@@ -26,6 +29,24 @@ use crate::ui::widgets::ellipsis_text::ellipsis;
 use crate::ui::widgets::switch::{card_detail, switch};
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
 
+/// One of several episodes chosen at once.
+#[derive(Clone)]
+struct Picked {
+    path: PathBuf,
+    season: u16,
+    episode: u16,
+}
+
+/// Where the video in the form comes from.
+enum Source {
+    Link(String),
+    File(PathBuf),
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 pub struct ImportPage {
     app_state: Entity<CrustyFinState>,
     client: Option<ImportClient>,
@@ -35,6 +56,8 @@ pub struct ImportPage {
     year: Entity<TextInput>,
     season: Entity<TextInput>,
     episode: Entity<TextInput>,
+    /// Several episodes chosen at once, in place of the link and the numbers.
+    picked: Vec<Picked>,
     /// The title last filled in from the link; one the user typed is never replaced.
     guessed_title: String,
     /// The smaller versions to keep along with the original.
@@ -93,6 +116,7 @@ impl ImportPage {
             year,
             season,
             episode,
+            picked: Vec::new(),
             guessed_title: String::new(),
             versions: Vec::new(),
             on_pc: true,
@@ -144,7 +168,11 @@ impl ImportPage {
         if !current.is_empty() && current != self.guessed_title {
             return;
         }
-        let Some(guess) = guess_from_link(link) else {
+        let guess = match local_video(link) {
+            Some(file) => guess_from_name(&file_name(&file)),
+            None => guess_from_link(link),
+        };
+        let Some(guess) = guess else {
             return;
         };
         self.is_episode = guess.episode.is_some();
@@ -156,12 +184,74 @@ impl ImportPage {
         self.episode.update(cx, |i, cx| i.set_text(number(guess.episode.map(|e| e.1)), cx));
     }
 
+    fn choose_files(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn(async move |this, cx| {
+            let Ok(chosen) = chosen.await else { return };
+            let _ = this.update(cx, |this, cx| match chosen {
+                Ok(Some(paths)) => this.take_files(&paths, cx),
+                Ok(None) => {}
+                Err(e) => {
+                    log::warn!("the file picker didn't open: {e:#}");
+                    this.form_error = Some(tr("The file picker didn't open. Drag the file here instead.").to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn take_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        cx.notify();
+        let files = videos_in(paths);
+        match files.as_slice() {
+            [] => self.form_error = Some(tr("There is no video in what you chose").to_string()),
+            [file] => {
+                self.picked.clear();
+                // Another file says more about itself than what was typed for the last one.
+                self.guessed_title = self.title.read(cx).text().to_string();
+                let text = file.to_string_lossy().into_owned();
+                self.link.update(cx, |i, cx| i.set_text(text.clone(), cx));
+                self.fill_from_link(&text, cx);
+                self.measure(cx);
+            }
+            files => self.take_episodes(files, cx),
+        }
+    }
+
+    fn take_episodes(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        let mut left_out = Vec::new();
+        let mut first = None;
+        self.picked.clear();
+        for path in files {
+            let guess = guess_from_name(&file_name(path));
+            match guess.as_ref().and_then(|g| g.episode) {
+                Some((season, episode)) if !self.picked.iter().any(|p| (p.season, p.episode) == (season, episode)) => {
+                    self.picked.push(Picked { path: path.clone(), season, episode });
+                    first = first.or(guess);
+                }
+                _ => left_out.push(file_name(path)),
+            }
+        }
+        self.picked.sort_by_key(|p| (p.season, p.episode));
+        self.form_error = (!left_out.is_empty()).then(|| {
+            trf("Left out, send one at a time: {}", &[&left_out.join(", ")])
+        });
+        let Some(guess) = first else { return };
+        self.is_episode = true;
+        self.link.update(cx, |i, cx| i.clear(cx));
+        self.guessed_title = guess.title.clone();
+        self.title.update(cx, |i, cx| i.set_text(guess.title, cx));
+        let year = guess.year.map(|y| y.to_string()).unwrap_or_default();
+        self.year.update(cx, |i, cx| i.set_text(year, cx));
+    }
+
     /// Asks the server how much room the smaller versions would take, once one is wanted and the
     /// link has settled.
     fn measure(&mut self, cx: &mut Context<Self>) {
         let link = self.link.read(cx).text().trim().to_string();
         let known = self.estimate.as_ref().is_some_and(|(l, _)| *l == link);
-        if self.versions.is_empty() || known || !link.contains("://") {
+        if self.versions.is_empty() || known || !link.contains("://") || local_video(&link).is_some() {
             self.measuring = None;
             return;
         }
@@ -198,13 +288,18 @@ impl ImportPage {
         .detach();
     }
 
-    fn collect(&self, cx: &Context<Self>) -> Result<(String, ImportMedia), &'static str> {
+    fn collect(&self, cx: &Context<Self>) -> Result<Vec<(Source, ImportMedia)>, &'static str> {
         let text = |i: &Entity<TextInput>| i.read(cx).text().trim().to_string();
         let number = |i: &Entity<TextInput>| text(i).parse::<u16>().ok();
         let (link, title) = (text(&self.link), text(&self.title));
-        if link.is_empty() {
-            return Err(tr("Paste the link to the video file"));
-        }
+        let source = match local_video(&link) {
+            Some(file) => Source::File(file),
+            None if link.is_empty() && self.picked.is_empty() => return Err(tr("Paste a link or choose a file")),
+            None if link.starts_with(['/', '~']) || link.starts_with("file:") => {
+                return Err(tr("There is no video at this path"));
+            }
+            None => Source::Link(link),
+        };
         if title.is_empty() {
             return Err(tr("Enter the title"));
         }
@@ -215,11 +310,20 @@ impl ImportPage {
                 _ => return Err(tr("The year must have four digits")),
             },
         };
+        if !self.picked.is_empty() {
+            let each = |p: &Picked| {
+                let media = ImportMedia::Episode { title: title.clone(), year, season: p.season, episode: p.episode };
+                (Source::File(p.path.clone()), media)
+            };
+            return Ok(self.picked.iter().map(each).collect());
+        }
         if !self.is_episode {
-            return Ok((link, ImportMedia::Movie { title, year }));
+            return Ok(vec![(source, ImportMedia::Movie { title, year })]);
         }
         match (number(&self.season), number(&self.episode)) {
-            (Some(season), Some(episode)) => Ok((link, ImportMedia::Episode { title, year, season, episode })),
+            (Some(season), Some(episode)) => {
+                Ok(vec![(source, ImportMedia::Episode { title, year, season, episode })])
+            }
             _ => Err(tr("Enter the season and episode numbers")),
         }
     }
@@ -229,7 +333,7 @@ impl ImportPage {
             return;
         }
         cx.notify();
-        let (link, media) = match self.collect(cx) {
+        let wanted = match self.collect(cx) {
             Ok(form) => form,
             Err(e) => {
                 self.form_error = Some(e.to_string());
@@ -242,18 +346,59 @@ impl ImportPage {
         };
         self.form_error = None;
         self.sending = true;
+        let several = !self.picked.is_empty();
         let versions = self.versions.clone();
-        let on_pc = self.on_pc && !versions.is_empty() && self.app_state.update(cx, |s, cx| s.conversion_card(cx)).is_some();
+        let server = self.app_state.read(cx).upload_server().unwrap_or_default();
+        let wants_pc = self.on_pc && !versions.is_empty();
+        let app = self.app_state.clone();
         cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move { client.add(&link, &media, &versions, on_pc).await }).await;
+            let mut on_pc = false;
+            while wants_pc {
+                // Trying the card out takes a moment, and the answer decides who converts.
+                let (card, looking) = app
+                    .update(cx, |s, cx| (s.conversion_card(cx).is_some(), s.looking_for_card()))
+                    .unwrap_or_default();
+                on_pc = card;
+                if !looking {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+            let mut added = Vec::new();
+            let mut res = Ok(());
+            for (source, media) in wanted {
+                let (client, versions, server) = (client.clone(), versions.clone(), server.clone());
+                let one = crate::tokio_rt::run_tokio(async move {
+                    let path = match source {
+                        Source::Link(link) => return client.add(&link, &media, &versions, on_pc).await.map(|()| None),
+                        Source::File(path) => path,
+                    };
+                    // Read before it is announced: a file that can't be read leaves nothing behind.
+                    let mut upload = Upload::new(server, String::new(), path)?;
+                    let name = file_name(&upload.path);
+                    upload.job = client.start_upload(&name, upload.size, &media, &versions, on_pc).await?;
+                    Ok(Some(upload))
+                })
+                .await;
+                match one {
+                    Ok(upload) => added.extend(upload),
+                    // The others go on; the last reason is shown, and what failed stays in the form.
+                    Err(e) => res = Err(e),
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
+                this.picked.retain(|p| !added.iter().any(|u: &Upload| u.path == p.path));
+                this.app_state.update(cx, |s, cx| added.into_iter().for_each(|u| s.add_upload(u, cx)));
                 match res {
                     Ok(()) => {
                         this.app_state.update(cx, |s, _| s.look_for_conversions());
-                        this.after_adding(cx)
+                        this.after_adding(several, cx)
                     }
-                    Err(e) => this.form_error = Some(user_facing_error(&e)),
+                    Err(e) => {
+                        this.form_error = Some(user_facing_error(&e));
+                        this.refresh(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -262,9 +407,9 @@ impl ImportPage {
     }
 
     /// Clears the form; for a series, keeps it ready for the next episode.
-    fn after_adding(&mut self, cx: &mut Context<Self>) {
+    fn after_adding(&mut self, several: bool, cx: &mut Context<Self>) {
         self.link.update(cx, |i, cx| i.clear(cx));
-        if self.is_episode {
+        if self.is_episode && !several {
             // Kept as if typed, so the next link doesn't rename the series.
             self.guessed_title.clear();
             let next = self.episode.read(cx).text().trim().parse::<u16>().map_or(1, |e| e.saturating_add(1));
@@ -319,8 +464,12 @@ impl ImportPage {
             return;
         };
         cx.spawn(async move |this, cx| {
+            let gone = id.clone();
             let res = crate::tokio_rt::run_tokio(async move { client.remove(&id).await }).await;
             let _ = this.update(cx, |this, cx| {
+                if res.is_ok() {
+                    this.app_state.update(cx, |st, _| st.forget_upload(&gone));
+                }
                 if let Err(e) = res {
                     let text = user_facing_error(&e);
                     this.app_state.update(cx, |st, cx| st.show_toast(text, true, cx));
@@ -379,8 +528,28 @@ impl ImportPage {
         div()
             .flex_1()
             .min_w_0()
-            .child(kinds)
-            .child(field(tr("Link to the video file"), &self.link, metrics, window, cx))
+            .when(self.picked.is_empty(), |form| {
+                form.child(kinds).child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(gap)
+                        .child(div().flex_1().min_w_0().child(field(tr("Link or file"), &self.link, metrics, window, cx)))
+                        .child(div().mb(px(metrics.d(24.))).child(button(
+                            "import-choose",
+                            Some(IconName::FileVideo),
+                            tr("Choose files"),
+                            On::Page,
+                            false,
+                            metrics,
+                            {
+                                let this = this.clone();
+                                move |_, _, cx| this.update(cx, |this, cx| this.choose_files(cx))
+                            },
+                        ))),
+                )
+            })
+            .when(!self.picked.is_empty(), |form| form.child(self.render_picked(metrics, cx)))
             .child(
                 div()
                     .flex()
@@ -388,7 +557,7 @@ impl ImportPage {
                     .child(div().flex_1().min_w_0().child(field(tr("Title"), &self.title, metrics, window, cx)))
                     .child(div().w(px(small)).child(field(tr("Year"), &self.year, metrics, window, cx))),
             )
-            .when(self.is_episode, |form| {
+            .when(self.is_episode && self.picked.is_empty(), |form| {
                 form.child(
                     div()
                         .flex()
@@ -403,13 +572,59 @@ impl ImportPage {
                 div().mt(px(metrics.d(14.))).flex().when(self.sending, |d| d.opacity(0.6)).child(button(
                     "import-submit",
                     None,
-                    if self.is_episode { tr("Import episode") } else { tr("Import movie") },
+                    if !self.picked.is_empty() {
+                        trf("Import {} episodes", &[&self.picked.len()])
+                    } else if self.is_episode { tr("Import episode").to_string() } else { tr("Import movie").to_string() },
                     On::Page,
                     false,
                     metrics,
                     move |_, _, cx| this.update(cx, |this, cx| this.submit(cx)),
                 )),
             )
+    }
+
+    /// The episodes chosen, as their names were understood.
+    fn render_picked(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        div()
+            .mb(px(metrics.d(28.)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb(px(metrics.d(14.)))
+                    .text_size(px(metrics.d(27.)))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(trf("{} files from this computer", &[&self.picked.len()]))
+                    .child(button("import-unpick", None, tr("Clear"), On::Page, false, metrics, move |_, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.picked.clear();
+                            this.form_error = None;
+                            cx.notify();
+                        })
+                    })),
+            )
+            .children(self.picked.iter().map(|p| {
+                div()
+                    .flex()
+                    .gap(px(metrics.d(18.)))
+                    .text_size(px(metrics.d(24.)))
+                    .line_height(relative(1.5))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(format!("S{:02}E{:02}", p.season, p.episode)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(colors::text_secondary())
+                            .child(ellipsis(file_name(&p.path))),
+                    )
+            }))
     }
 
     /// The card that would convert and how long it would take; `None` when this isn't an option.
@@ -431,6 +646,7 @@ impl ImportPage {
         let link = self.link.read(cx).text().trim().to_string();
         let estimate = self.estimate.as_ref().filter(|(l, _)| *l == link).map(|(_, e)| e);
         let measuring = self.measuring.is_some();
+        let local = !self.picked.is_empty() || local_video(&link).is_some();
         let on_pc = self.on_pc_detail(estimate.cloned(), cx);
         let choices = VersionKind::ALL.map(|kind| {
             let on = self.versions.contains(&kind);
@@ -450,6 +666,7 @@ impl ImportPage {
                     (_, Some(size)) => trf("Up to {} more", &[&format_bytes(Some(size as i64))]),
                     _ => tr("The size shows up after the download").to_string(),
                 },
+                _ if local => tr("The size shows up once the file is sent").to_string(),
                 _ if measuring => tr("Measuring the video…").to_string(),
                 (_, Some(_), None) => tr("The size shows up after the download").to_string(),
                 _ => tr("The size shows up with the link").to_string(),
@@ -568,17 +785,34 @@ impl ImportPage {
 
     /// A download is a bar that fills with amber, its text turning to ink where it has.
     fn render_job(&self, job: &ImportJob, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
+        let here = self.app_state.read(cx).sending_here(&job.id);
+        // What this computer has sent is newer than the list.
+        let mut job = job.clone();
+        if let Some(SendState::Sending(n)) = here {
+            job.downloaded = n.max(job.downloaded);
+        }
+        let job = &job;
+        let uploading = job.status == ImportStatus::Uploading;
+        let arrived = uploading && job.total == Some(job.downloaded);
         let label = match job.status {
             ImportStatus::Queued => tr("Waiting in line"),
             ImportStatus::WaitingSpace => tr("Waiting for disk space"),
             ImportStatus::Downloading => tr("Downloading"),
+            ImportStatus::Uploading if arrived => tr("Saving to the library"),
+            ImportStatus::Uploading => match &here {
+                Some(SendState::Sending(_)) => tr("Sending"),
+                Some(SendState::Held(_)) => tr("On hold"),
+                Some(SendState::InLine) => tr("In line to be sent"),
+                None => tr("Sending from another computer"),
+            },
             ImportStatus::Processing => tr("Saving to the library"),
             ImportStatus::Done => tr("In the library"),
             ImportStatus::Failed => tr("Failed"),
             ImportStatus::Cancelled => tr("Canceled"),
             ImportStatus::Unknown => tr("Unknown"),
         };
-        let downloading = job.status == ImportStatus::Downloading;
+        let moving = matches!(here, None | Some(SendState::Sending(_)));
+        let downloading = job.status == ImportStatus::Downloading || (uploading && !arrived && moving);
         let size = |n: u64| format_bytes(Some(n.min(i64::MAX as u64) as i64));
         let detail = match (downloading, job.progress()) {
             (true, Some(p)) => trf(
@@ -587,13 +821,14 @@ impl ImportPage {
             ),
             (true, None) => format!("{label}: {}", size(job.downloaded)),
             _ if job.status == ImportStatus::Done => format!("{label}, {}", size(job.downloaded)),
+            _ if let Some(SendState::Held(why)) = &here => format!("{label}: {why}"),
             _ => match &job.error {
                 Some(e) => format!("{label}: {e}"),
                 None => label.to_string(),
             },
         };
         let filled = match job.status {
-            ImportStatus::Downloading => job.progress().unwrap_or(0.0),
+            ImportStatus::Downloading | ImportStatus::Uploading => job.progress().unwrap_or(0.0),
             ImportStatus::Processing => 1.0,
             _ => 0.0,
         };
@@ -709,7 +944,7 @@ impl ImportPage {
             let text = if self.loading {
                 tr("Loading…")
             } else {
-                tr("Paste a link to begin. Downloads show up here.")
+                tr("Paste a link or drag files here to begin. What is on its way shows up here.")
             };
             list = list.child(heading(tr("Under way"))).child(
                 div().text_size(px(metrics.d(27.))).text_color(colors::text_secondary()).child(text),
@@ -742,6 +977,9 @@ impl Render for ImportPage {
         }
         div()
             .w_full()
+            .min_h(vp.height)
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(colors::ink_alpha(0.06)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.take_files(paths.paths(), cx)))
             .pt(px(crate::ui::widgets::window_frame::title_bar_height() + metrics.d(44.)))
             .pb(px(metrics.d(60.)))
             .px(px(metrics.d(56.)))

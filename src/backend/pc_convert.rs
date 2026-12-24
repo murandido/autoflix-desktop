@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+use crate::backend::uploads::{Originals, original_here};
 use crate::backend::imports::{ImportClient, VersionKind, accepted};
 
 /// Well under the two minutes after which the server gives a silent computer's work back.
@@ -74,11 +75,12 @@ pub struct Work {
     stop: watch::Sender<bool>,
     pause: watch::Sender<bool>,
     now: Mutex<Option<Now>>,
+    originals: Originals,
 }
 
 impl Work {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self { stop: watch::Sender::new(false), pause: watch::Sender::new(false), now: Mutex::new(None) })
+    pub fn new(originals: Originals) -> Arc<Self> {
+        Arc::new(Self { originals, stop: watch::Sender::new(false), pause: watch::Sender::new(false), now: Mutex::new(None) })
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
@@ -328,10 +330,13 @@ async fn one(
 
 async fn convert(client: &ImportClient, task: &Task, out: &Path, work: &Work, paused: &mut Duration) -> Result<End> {
     work.show(task, Phase::Converting, 0.0);
-    let input = client.url(&format!("loans/{}/original", task.loan));
+    let (input, protocols) = match original_here(&work.originals, &task.job) {
+        Some(file) => (file.into(), "file"),
+        None => (client.url(&format!("loans/{}/original", task.loan)).into(), "http,https,tcp,tls,crypto"),
+    };
     let args = arguments(
-        input.into(),
-        "http,https,tcp,tls,crypto",
+        input,
+        protocols,
         out,
         &task.source,
         task.width,
@@ -540,7 +545,7 @@ mod tests {
 
     #[test]
     fn pausing_wakes_the_worker_only_when_it_changes() {
-        let w = Work::new();
+        let w = Work::new(Default::default());
         let mut seen = w.pause.subscribe();
         w.set_paused(false);
         assert!(!seen.has_changed().unwrap());
@@ -566,7 +571,7 @@ mod tests {
         let var = |k: &str| std::env::var(k).unwrap();
         let client = ImportClient::new(&var("AUTOFLIX_URL"), &var("AUTOFLIX_TOKEN"));
         let dir = std::env::temp_dir().join(run_id().unwrap());
-        let speed = crate::tokio_rt::runtime().block_on(work(client, dir.clone(), Work::new())).unwrap();
+        let speed = crate::tokio_rt::runtime().block_on(work(client, dir.clone(), Work::new(Default::default()))).unwrap();
         println!("speed {speed:?}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no copy is left behind");
         std::fs::remove_dir(&dir).unwrap();

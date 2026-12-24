@@ -34,6 +34,8 @@ pub enum ImportStatus {
     Queued,
     WaitingSpace,
     Downloading,
+    /// Coming from a computer with the app open.
+    Uploading,
     Processing,
     Done,
     Failed,
@@ -152,6 +154,9 @@ pub struct ImportJob {
     /// Where it came from; nothing for what was in the library all along.
     #[serde(default)]
     url: Option<serde::de::IgnoredAny>,
+    /// Set for a file sent from a computer.
+    #[serde(default)]
+    upload: Option<String>,
 }
 
 impl ImportJob {
@@ -162,7 +167,7 @@ impl ImportJob {
 
     /// Whether only smaller versions were asked for, of a title that was already there.
     pub fn was_in_library(&self) -> bool {
-        self.url.is_none()
+        self.url.is_none() && self.upload.is_none()
     }
 
     /// Whether `v` waits for a computer to make it.
@@ -229,6 +234,20 @@ impl ImportClient {
         Ok(())
     }
 
+    /// Announces a file this computer will send; the import it becomes.
+    pub async fn start_upload(&self, name: &str, size: u64, media: &ImportMedia, versions: &[VersionKind], prefer_pc: bool) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Started {
+            id: String,
+        }
+        let body = serde_json::json!({ "name": name, "size": size, "media": media, "versions": versions, "prefer_pc": prefer_pc });
+        let resp = self.request(Method::POST, "uploads").json(&body).send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            bail!(tr("This server can't take files from the computer yet"));
+        }
+        Ok(accepted(resp).await?.json::<Started>().await?.id)
+    }
+
     /// Measures the video behind `url`; `None` from a server too old to know how.
     pub async fn estimate(&self, url: &str) -> Result<Option<Estimate>> {
         let body = serde_json::json!({ "url": url });
@@ -289,7 +308,7 @@ pub(super) async fn accepted(resp: Response) -> Result<Response> {
     }
 }
 
-const VIDEO_EXTENSIONS: [&str; 8] = ["mkv", "mp4", "m4v", "webm", "avi", "mov", "ts", "m2ts"];
+pub(super) const VIDEO_EXTENSIONS: [&str; 8] = ["mkv", "mp4", "m4v", "webm", "avi", "mov", "ts", "m2ts"];
 
 /// What a file name says about the video in it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -303,7 +322,11 @@ pub struct NameGuess {
 pub fn guess_from_link(link: &str) -> Option<NameGuess> {
     let url = url::Url::parse(link.trim()).ok()?;
     let last = url.path_segments()?.next_back()?;
-    let name = urlencoding::decode(last).ok()?;
+    guess_from_name(&urlencoding::decode(last).ok()?)
+}
+
+/// The same, of a file's own name.
+pub fn guess_from_name(name: &str) -> Option<NameGuess> {
     let (stem, ext) = name.rsplit_once('.')?;
     // A link still being typed or erased says nothing yet.
     if !VIDEO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
