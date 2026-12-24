@@ -33,6 +33,7 @@ use crate::ui::components::inbuilt_player_view::{InbuiltPlaybackSession, Inbuilt
 use crate::ui::widgets::text_input::TextInputMenuRequest;
 
 mod federation;
+mod imports;
 pub use federation::{FederatedEndpointState, PoolView};
 mod home_rows;
 
@@ -387,6 +388,8 @@ pub struct CrustyFinState {
 
     // Home / Catalog state
     pub content_generation: u64,
+    /// The `content_generation` whose imports are being followed.
+    following_imports: Option<u64>,
     pub is_loading_content: bool,
     /// The film on Home's label once a cover in "Continue Watching" was chosen.
     pub home_label: Option<MediaItem>,
@@ -572,6 +575,7 @@ impl CrustyFinState {
             nav_back_stack: Vec::new(),
             nav_forward_stack: Vec::new(),
             content_generation: 0,
+            following_imports: None,
             is_loading_content: false,
             home_label: None,
             home_label_changed_at: None,

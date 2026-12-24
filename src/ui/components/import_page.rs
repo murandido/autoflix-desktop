@@ -1,6 +1,5 @@
 //! Adds a film or an episode to the server from a link, and follows the server's downloads.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{
@@ -41,8 +40,8 @@ pub struct ImportPage {
     estimate: Option<(String, Estimate)>,
     measuring: Option<String>,
     jobs: Vec<ImportJob>,
-    /// Imports seen under way, to announce when they finish.
-    running: HashSet<String>,
+    /// Whether anything is under way, to look in more often.
+    running: bool,
     loading: bool,
     fetching: bool,
     sending: bool,
@@ -94,7 +93,7 @@ impl ImportPage {
             estimate: None,
             measuring: None,
             jobs: Vec::new(),
-            running: HashSet::new(),
+            running: false,
             loading: true,
             fetching: false,
             sending: false,
@@ -111,7 +110,7 @@ impl ImportPage {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 ticks += 1;
                 let open = weak.update(cx, |this, cx| {
-                    if !this.running.is_empty() || ticks.is_multiple_of(5) {
+                    if this.running || ticks.is_multiple_of(5) {
                         this.refresh(cx);
                     }
                 });
@@ -297,14 +296,11 @@ impl ImportPage {
     }
 
     fn show_jobs(&mut self, jobs: Vec<ImportJob>, cx: &mut Context<Self>) {
-        for job in &jobs {
-            let arrived = |j: &ImportJob| j.id == job.id && j.status == ImportStatus::Done;
-            if arrived(job) && self.running.contains(&job.id) && !self.jobs.iter().any(arrived) {
-                let text = trf("{} was added to the library", &[&job.media.label()]);
-                self.app_state.update(cx, |st, cx| st.show_toast(text, false, cx));
-            }
+        // The app says when each one arrives, and goes on doing so once this page is left.
+        if let Some(client) = self.client(cx) {
+            self.app_state.update(cx, |st, cx| st.follow_imports(client, &jobs, cx));
         }
-        self.running = jobs.iter().filter(|j| !j.is_settled()).map(|j| j.id.clone()).collect();
+        self.running = jobs.iter().any(|j| !j.is_settled());
         self.jobs = jobs;
     }
 
