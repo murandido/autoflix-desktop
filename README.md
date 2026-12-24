@@ -17,7 +17,7 @@ ser usado do sofá com um teclado sem fio.
 - **Importar**: cola-se um link HTTP e o servidor baixa o filme ou episódio direto para a biblioteca
   (precisa da `autoflix-api`, no repositório do servidor). Dá para guardar também uma cópia em 720p
   ou 1080p leve, com a estimativa de espaço antes de importar.
-- **Player próprio** (libmpv), com pular abertura, próximo episódio, picture-in-picture, legendas
+- **Player próprio** (libmpv), com troca de qualidade sem perder o ponto, pular abertura, próximo episódio, picture-in-picture, legendas
   ajustáveis e retomada de onde parou. Também abre em players externos: MPV, VLC, Celluloid e outros.
 - **Vários servidores** juntos em uma biblioteca só, música, TV ao vivo e pessoas do elenco.
 - Interface em português, inglês e francês.
@@ -44,7 +44,7 @@ As setas andam pela tela, `Enter` abre, `Menu` mostra as opções do item e `Esc
 | `←` / `→` ou `J` / `L` | 10 s para trás / para a frente (30 s com `Shift`) |
 | `↑` / `↓` | Volume |
 | `M` / `V` | Silenciar / ligar e desligar legendas |
-| `C` / `A` / `E` | Menu de legendas / de áudio e velocidade / de episódios |
+| `C` / `A` / `E` / `Q` | Menu de legendas / de áudio e velocidade / de episódios / de qualidade |
 | `S` / `N` | Pular abertura ou créditos / próximo episódio |
 | `0` a `9` | Ir para 0% a 90% do vídeo |
 | `,` / `.` | Um quadro para trás / para a frente |

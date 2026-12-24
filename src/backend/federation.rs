@@ -378,6 +378,12 @@ fn merge_group_with(mut group: Vec<MediaItem>, base: MergeBase, best_only: bool)
         }
         return item;
     }
+    // An original comes before the smaller copies made from it, so the card is the original's.
+    let is_light = |m: &MediaItem| {
+        let sources = m.media_sources.as_deref().unwrap_or_default();
+        !sources.is_empty() && sources.iter().all(|s| s.light_copy().is_some())
+    };
+    group.sort_by_key(is_light);
     let base_idx = match base {
         MergeBase::First => 0,
         MergeBase::BestResolution => group
@@ -421,6 +427,7 @@ fn merge_group_with(mut group: Vec<MediaItem>, base: MergeBase, best_only: bool)
         );
         (
             std::cmp::Reverse(source_rank(s)),
+            s.light_copy().is_some(),
             item_order.get(&key).copied().unwrap_or(usize::MAX),
         )
     });
@@ -1701,6 +1708,36 @@ mod tests {
         assert_eq!(clash.len(), 2);
         assert_eq!(clash[0].name, "Movies");
         assert_eq!(clash[1].name, "Movies · cloud name");
+    }
+
+    #[test]
+    fn an_episodes_smaller_copies_join_the_original_and_never_lead() {
+        let copy = |id: &str, folder: &str, height: i64| {
+            let mut m = normalize_jellyfin_item(
+                &serde_json::json!({
+                    "Id": id, "Name": "Ep 1", "Type": "Episode", "SeriesName": "Dark",
+                    "SeriesId": format!("s-{folder}"), "ParentIndexNumber": 1, "IndexNumber": 1,
+                    "MediaSources": [{
+                        "Id": id, "Name": "Dark S01E01", "Path": format!("/media/{folder}/Dark/Season 01/Dark S01E01.mp4"),
+                        "MediaStreams": [{"Index": 0, "Type": "Video", "Codec": "h264", "Height": height, "Width": height * 16 / 9}]
+                    }]
+                }),
+                "http://x:8096",
+            );
+            tag_item(&mut m, &tag("nas"));
+            m
+        };
+        let eps = merge_episodes(vec![vec![
+            copy("a", "series-1080p-leve", 1080),
+            copy("b", "series-720p", 720),
+            copy("c", "series", 1080),
+        ]]);
+        assert_eq!(eps.len(), 1);
+        assert_eq!(eps[0].id, "c", "the card is the original's");
+        let sources = eps[0].media_sources.as_deref().unwrap();
+        let names: Vec<_> = crate::backend::models::quality_labels(sources).into_iter().map(|q| (q.name, q.short)).collect();
+        let of = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(names, [of("Original", "1080p"), of("1080p light", "1080p"), of("720p", "720p")]);
     }
 
     #[test]

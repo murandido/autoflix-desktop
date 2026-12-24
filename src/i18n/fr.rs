@@ -923,6 +923,9 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("Write the release date as YYYY-MM-DD", "Écrivez la date de sortie sous la forme AAAA-MM-JJ"),
     ("The server sent an unexpected answer", "Le serveur a envoyé une réponse inattendue"),
     ("1080p light", "1080p léger"),
+    ("Quality", "Qualité"),
+    ("This version can't be opened now", "Impossible d’ouvrir cette version pour le moment"),
+    ("{}, without that subtitle", "{}, sans ce sous-titre"),
     ("For a slow connection or the phone", "Pour une connexion lente ou le téléphone"),
     ("Full picture at a fraction of the size", "Même définition, fichier bien plus petit"),
     ("This server doesn't make smaller versions", "Ce serveur ne crée pas de versions réduites"),
@@ -941,4 +944,5 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("not made", "non créée"),
     ("failed", "échec"),
     ("canceled", "annulée"),
+    ("Original", "Original"),
 ];

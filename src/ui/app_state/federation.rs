@@ -7,6 +7,7 @@
 //! token and health. Requests always go straight to the server that owns the item, so a token
 //! never leaves its own server.
 
+use crate::backend::models::LightCopy;
 use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -598,6 +599,7 @@ pub(super) async fn load_member_snapshot(
     let mut views: Vec<LibraryView> = views_r
         .unwrap_or_default()
         .into_iter()
+        .filter(|v| !LightCopy::LIBRARIES.contains(&v.name.as_str()))
         .map(|v| LibraryView {
             id: v.id,
             name: v.name,

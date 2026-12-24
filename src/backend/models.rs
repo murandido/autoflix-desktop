@@ -835,6 +835,82 @@ fn disambiguate_labels(
     }
 }
 
+/// A smaller copy the import service made from a title's original file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightCopy {
+    P720,
+    P1080,
+}
+
+impl LightCopy {
+    /// The libraries that hold the episodes' smaller copies, since Jellyfin only groups films'
+    /// versions. They are part of the shows, never tabs of their own.
+    pub const LIBRARIES: [&'static str; 2] = ["Séries 720p", "Séries 1080p leve"];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::P720 => "720p",
+            Self::P1080 => tr("1080p light"),
+        }
+    }
+}
+
+impl MediaSourceItem {
+    /// Which of the import service's smaller copies this is, by where it was put.
+    pub fn light_copy(&self) -> Option<LightCopy> {
+        let path = self.path.as_deref().unwrap_or_default().replace('\\', "/");
+        let is = |folder: &str, ending: &str| {
+            path.contains(&format!("/{folder}/")) || path.ends_with(&format!(" - {ending}.mp4")) || self.name == ending
+        };
+        if is("series-720p", "720p") {
+            Some(LightCopy::P720)
+        } else if is("series-1080p-leve", "1080p leve") {
+            Some(LightCopy::P1080)
+        } else {
+            None
+        }
+    }
+}
+
+/// A version in the player's quality menu: its name, what it is made of, and its short name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualityLabel {
+    pub name: String,
+    pub detail: String,
+    pub short: String,
+}
+
+pub fn quality_labels(sources: &[MediaSourceItem]) -> Vec<QualityLabel> {
+    let originals = sources.iter().filter(|s| s.light_copy().is_none()).count();
+    sources
+        .iter()
+        .map(|src| {
+            let spec = source_spec_tag(src).unwrap_or_else(|| source_label(src));
+            let size = spec.split(' ').next().unwrap_or_default().to_string();
+            let rate = src.bitrate.filter(|b| *b > 0).map(|b| {
+                format!("{} Mbps", crate::ui::theme::decimal(b as f64 / 1e6, 1))
+            });
+            let with_rate = |text: String| match &rate {
+                Some(r) => format!("{text} · {r}"),
+                None => text,
+            };
+            match src.light_copy() {
+                Some(light) => QualityLabel {
+                    name: light.label().to_string(),
+                    detail: rate.clone().unwrap_or(spec),
+                    short: size,
+                },
+                None if originals == 1 => QualityLabel {
+                    name: tr("Original").to_string(),
+                    detail: with_rate(spec),
+                    short: size,
+                },
+                None => QualityLabel { name: source_label(src), detail: with_rate(spec), short: size },
+            }
+        })
+        .collect()
+}
+
 fn source_spec_tag(src: &MediaSourceItem) -> Option<String> {
     let video = src
         .media_streams
@@ -896,6 +972,9 @@ fn source_detail_tag(src: &MediaSourceItem) -> Option<String> {
 
 /// How a version is labelled in pickers: its name, else its container.
 pub fn source_label(src: &MediaSourceItem) -> String {
+    if let Some(light) = src.light_copy() {
+        return light.label().to_string();
+    }
     let name = src.name.trim();
     if !name.is_empty() {
         return name.to_string();

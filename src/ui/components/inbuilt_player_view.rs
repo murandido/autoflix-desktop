@@ -28,7 +28,7 @@ use crate::backend::models::{
     JellyfinSession, MediaItem, MediaSegment, MediaSegmentKind, SeasonItem, SubtitleBgStyle,
     SubtitleColorPreset, SubtitleSizePreset, SubtitleStyleSettings, TrickplayCell, TrickplayInfo,
     UpNextWindow, active_skip_segment, entered_by_playback, matching_source, next_episode_after,
-    up_next_window,
+    quality_labels, up_next_window, LightCopy,
 };
 use crate::backend::federation;
 use crate::backend::models::FederatedItemRef;
@@ -105,6 +105,8 @@ struct ShowSkipQuestion {
 pub struct InbuiltPlaybackSession {
     pub player: Arc<InbuiltMpvPlayer>,
     pub item: MediaItem,
+    /// The same title with every version it has, wherever each one is kept.
+    pub full_item: MediaItem,
     pub source_id: Option<String>,
     pub stream_url: String,
     pub stream_method_label: String,
@@ -215,6 +217,7 @@ pub struct InbuiltPlayerView {
     trickplay: Option<Trickplay>,
     subtitles_menu_open: bool,
     audio_menu_open: bool,
+    quality_menu_open: bool,
     info_panel_open: bool,
     episodes_drawer_open: bool,
     season_dropdown_open: bool,
@@ -295,6 +298,7 @@ impl InbuiltPlayerView {
             trickplay: None,
             subtitles_menu_open: false,
             audio_menu_open: false,
+            quality_menu_open: false,
             info_panel_open: false,
             episodes_drawer_open: false,
             season_dropdown_open: false,
@@ -575,6 +579,206 @@ impl InbuiltPlayerView {
         .detach();
     }
 
+    /// The playing title with all its versions, when it has more than one. An episode opened from
+    /// the home page only knows its own file until the season's list arrives.
+    fn versions(&self) -> Option<&MediaItem> {
+        let sess = self.session.as_ref()?;
+        let many = |m: &&MediaItem| m.media_sources.as_ref().is_some_and(|s| s.len() > 1);
+        Some(&sess.full_item).filter(many).or_else(|| {
+            let same = |m: &&MediaItem| m.has_origin(sess.item.origin_server_id.as_deref(), &sess.item.id);
+            self.episodes_by_season.values().flatten().filter(same).find(many)
+        })
+    }
+
+    fn is_playing(&self, src: &crate::backend::models::MediaSourceItem) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            Some(&src.id) == s.source_id.as_ref()
+                && src.origin_item_id.as_ref().is_none_or(|id| *id == s.item.id)
+        })
+    }
+
+    /// The short name of the version on screen, when there is another to pick.
+    fn playing_quality(&self) -> Option<String> {
+        let sources = self.versions()?.media_sources.as_deref()?;
+        let at = sources.iter().position(|s| self.is_playing(s))?;
+        Some(quality_labels(sources).swap_remove(at).short)
+    }
+
+    fn toggle_quality_menu(&mut self, cx: &mut Context<Self>) {
+        let open = !self.quality_menu_open;
+        self.close_all_popups();
+        self.episodes_drawer_open = false;
+        self.quality_menu_open = open;
+        cx.notify();
+    }
+
+    /// Goes on in another version from the same moment, with the same sound, subtitles, volume
+    /// and speed.
+    fn switch_version(
+        &mut self,
+        key: &crate::backend::models::SourceKey,
+        cx: &mut Context<Self>,
+    ) {
+        self.touch_activity();
+        self.quality_menu_open = false;
+        cx.notify();
+        let (Some(full), Some(prev)) = (self.versions().cloned(), self.session.clone()) else {
+            return;
+        };
+        let Some(source) = full.media_sources.iter().flatten().find(|s| s.matches(key)).cloned() else {
+            return;
+        };
+        if self.is_playing(&source) {
+            return;
+        }
+        let snap = merge_player_snapshot(&self.snapshot, &prev);
+        let streams = |kind: &str| -> Vec<_> {
+            source.media_streams.iter().filter(|t| t.stream_type.eq_ignore_ascii_case(kind)).collect()
+        };
+        let counterpart = |mpv_kind: &str, kind: &str| -> Option<i32> {
+            let now: Vec<_> = snap.tracks.iter().filter(|t| t.track_type == mpv_kind).collect();
+            let place = now.iter().position(|t| t.selected)?;
+            let there = streams(kind);
+            let langs: Vec<_> = there.iter().map(|t| t.language.clone()).collect();
+            same_track(&langs, place, now[place].lang.as_deref()).map(|i| there[i].index)
+        };
+        let showing_subs = snap.sub_visible && snap.tracks.iter().any(|t| t.track_type == "sub" && t.selected);
+        let subtitle = if showing_subs { counterpart("sub", "Subtitle") } else { None };
+        let subtitle_lost = showing_subs && subtitle.is_none();
+        let request = self.app_state.read(cx).build_inbuilt_playback_request(
+            &full,
+            Some(key),
+            counterpart("audio", "Audio"),
+            Some(subtitle),
+            false,
+        );
+        let Some((mut req, source_id, is_local, method_label, played)) = request else {
+            self.flash(tr("This version can't be opened now").to_string(), cx);
+            return;
+        };
+        let at = snap.position_secs.max(0.0);
+        req.start_seconds = Some(at as u64);
+        req.initial_volume = Some(snap.volume);
+        req.initial_muted = snap.muted;
+        let stream_url = req.stream_url.clone();
+        let title = req.title.clone();
+        let reporter = self.app_state.read(cx).create_playback_reporter(&played, source_id.clone(), at);
+        // Opened before the one on screen is closed, so a failure leaves that one playing.
+        let player = match InbuiltMpvPlayer::start(req) {
+            Ok(player) => player,
+            Err(e) => {
+                eprintln!("[autoflix] another version didn't open: {e:#}");
+                self.flash(tr("This version can't be opened now").to_string(), cx);
+                return;
+            }
+        };
+        player.set_speed(snap.speed);
+        player.set_paused(snap.paused);
+        prev.player.shutdown();
+        self.app_state.update(cx, |state, cx| state.stop_inbuilt_session(&prev, &snap, false, cx));
+        let next = InbuiltPlaybackSession {
+            player: Arc::new(player),
+            item: played,
+            full_item: full,
+            source_id,
+            stream_url,
+            stream_method_label: method_label,
+            server_is_local: is_local,
+            title,
+            reporter,
+        };
+        self.snapshot = next.player.snapshot();
+        self.session = Some(next);
+        self.last_frame_seq = 0;
+        self.release_trickplay(cx);
+        self.paused_since = None;
+        self.reset_media_segments();
+        self.start_poll_loop(false, cx);
+        let name = quality_labels(std::slice::from_ref(&source)).remove(0).name;
+        self.flash(
+            if subtitle_lost { trf("{}, without that subtitle", &[&name]) } else { name },
+            cx,
+        );
+    }
+
+    fn render_quality_popover(
+        &self,
+        metrics: &theme::DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let sources = self.versions()?.media_sources.as_deref()?;
+        let mut choices: Vec<_> = sources.iter().zip(quality_labels(sources)).collect();
+        // The copy being watched comes first in a merged title; the menu keeps one order.
+        choices.sort_by_key(|(src, _)| match src.light_copy() {
+            None => 0,
+            Some(LightCopy::P1080) => 1,
+            Some(LightCopy::P720) => 2,
+        });
+        let rows = choices.into_iter().enumerate().map(|(i, (src, label))| {
+            let active = self.is_playing(src);
+            let key = src.key();
+            div()
+                .id(SharedString::from(format!("ip-quality-{i}")))
+                .cursor(CursorStyle::PointingHand)
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(radii::pill())
+                .bg(if active { colors::accent() } else { colors::pill_surface() })
+                .hover(move |s| if active { s } else { s.bg(colors::pill_hover()) })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .text_color(if active { colors::on_accent() } else { colors::white() })
+                .on_press(cx.listener(move |this, _, _, cx| {
+                    this.switch_version(&key, cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(menu_ft(14.)))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(label.name),
+                )
+                .child(
+                    div()
+                        .text_size(px(menu_ft(12.)))
+                        .text_color(if active { colors::on_accent() } else { colors::text_secondary() })
+                        .child(label.detail),
+                )
+        });
+        Some(
+            div()
+                .id("ip-quality-popover")
+                .absolute()
+                .bottom(px(metrics.d(200.)))
+                .right(px(metrics.s(28.)))
+                .w(px(metrics.s(352.)))
+                .max_h(px(metrics.s(480.)))
+                .scroll_list()
+                .p(px(16.))
+                .rounded(radii::modal())
+                .bg(gpui::rgba(0x131317F2))
+                .border_1()
+                .border_color(colors::border_medium())
+                .shadow_2xl()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .child(key_nav::layer())
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .mb(px(4.))
+                        .text_size(px(menu_ft(13.5)))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(colors::white())
+                        .child(tr("Quality")),
+                )
+                .children(rows),
+        )
+    }
+
     fn switch_to_episode(
         &mut self,
         ep: MediaItem,
@@ -637,6 +841,7 @@ impl InbuiltPlayerView {
                 let next_sess = InbuiltPlaybackSession {
                     player: Arc::new(player),
                     item: played,
+                    full_item: ep,
                     source_id,
                     stream_url,
                     stream_method_label: method_label,
@@ -1252,6 +1457,7 @@ impl InbuiltPlayerView {
     fn has_popover_open(&self) -> bool {
         self.subtitles_menu_open
             || self.audio_menu_open
+            || self.quality_menu_open
             || self.info_panel_open
             || self.episodes_drawer_open
     }
@@ -1405,6 +1611,7 @@ impl InbuiltPlayerView {
     fn close_all_popups(&mut self) {
         self.subtitles_menu_open = false;
         self.audio_menu_open = false;
+        self.quality_menu_open = false;
         self.info_panel_open = false;
         self.season_dropdown_open = false;
     }
@@ -1467,6 +1674,7 @@ impl InbuiltPlayerView {
         if self.season_dropdown_open
             || self.subtitles_menu_open
             || self.audio_menu_open
+            || self.quality_menu_open
             || self.info_panel_open
         {
             self.touch_activity();
@@ -1489,7 +1697,7 @@ impl InbuiltPlayerView {
             return;
         }
         // With a menu open, the arrows and Enter are for the menu.
-        if (self.subtitles_menu_open || self.audio_menu_open || self.episodes_drawer_open)
+        if (self.subtitles_menu_open || self.audio_menu_open || self.quality_menu_open || self.episodes_drawer_open)
             && !event.keystroke.modifiers.modified()
         {
             let key = event.keystroke.key.as_str();
@@ -1527,8 +1735,10 @@ impl InbuiltPlayerView {
             "i" => {
                 self.info_panel_open = !self.info_panel_open;
                 if self.info_panel_open {
+                    self.quality_menu_open = false;
                     self.subtitles_menu_open = false;
                     self.audio_menu_open = false;
+                    self.quality_menu_open = false;
                     self.episodes_drawer_open = false;
                     self.season_dropdown_open = false;
                 }
@@ -1539,6 +1749,7 @@ impl InbuiltPlayerView {
                 self.subtitles_menu_open = !self.subtitles_menu_open;
                 if self.subtitles_menu_open {
                     self.audio_menu_open = false;
+                    self.quality_menu_open = false;
                     self.info_panel_open = false;
                     self.episodes_drawer_open = false;
                     self.season_dropdown_open = false;
@@ -1550,6 +1761,7 @@ impl InbuiltPlayerView {
             "a" => {
                 self.audio_menu_open = !self.audio_menu_open;
                 if self.audio_menu_open {
+                    self.quality_menu_open = false;
                     self.subtitles_menu_open = false;
                     self.info_panel_open = false;
                     self.episodes_drawer_open = false;
@@ -1559,6 +1771,13 @@ impl InbuiltPlayerView {
                 cx.notify();
                 cx.stop_propagation();
             }
+            "q" if self.versions().is_some() => {
+                self.toggle_quality_menu(cx);
+                if self.quality_menu_open {
+                    key_nav::enter_menu(window);
+                }
+                cx.stop_propagation();
+            }
             "e" => {
                 if self.has_series_episodes() {
                     self.episodes_drawer_open = !self.episodes_drawer_open;
@@ -1566,6 +1785,7 @@ impl InbuiltPlayerView {
                     if self.episodes_drawer_open {
                         self.subtitles_menu_open = false;
                         self.audio_menu_open = false;
+                        self.quality_menu_open = false;
                         self.info_panel_open = false;
                         key_nav::enter_menu(window);
                     }
@@ -1896,6 +2116,7 @@ impl Render for InbuiltPlayerView {
                                 window.toggle_fullscreen();
                             } else if this.subtitles_menu_open
                                 || this.audio_menu_open
+                                || this.quality_menu_open
                                 || this.info_panel_open
                                 || this.season_dropdown_open
                                 || this.episodes_drawer_open
@@ -2139,6 +2360,7 @@ impl Render for InbuiltPlayerView {
                                         this.touch_activity();
                                         this.info_panel_open = !this.info_panel_open;
                                         if this.info_panel_open {
+                                            this.quality_menu_open = false;
                                             this.subtitles_menu_open = false;
                                             this.audio_menu_open = false;
                                         }
@@ -2169,6 +2391,9 @@ impl Render for InbuiltPlayerView {
             // Audio Track & Playback Speed Popover (Bottom-right)
             .when(self.audio_menu_open && hud_visible, |root| {
                 root.child(self.render_audio_speed_popover(&snap, &menu_metrics, cx)).child(key_nav::chosen_ring())
+            })
+            .when(self.quality_menu_open && hud_visible, |root| {
+                root.children(self.render_quality_popover(&menu_metrics, cx)).child(key_nav::chosen_ring())
             })
             // Episodes Drawer Overlay (Bottom above seeker)
             .when(self.episodes_drawer_open && hud_visible && can_show_episodes, |root| {
@@ -2551,12 +2776,26 @@ impl Render for InbuiltPlayerView {
                                                     if this.episodes_drawer_open {
                                                         this.subtitles_menu_open = false;
                                                         this.audio_menu_open = false;
+                                                        this.quality_menu_open = false;
                                                         this.info_panel_open = false;
                                                     }
                                                     cx.notify();
                                                 }),
                                             ))
                                         })
+                                        .children(self.playing_quality().map(|label| {
+                                            player_text_button(
+                                                "ip-quality-btn",
+                                                label,
+                                                btn_sz,
+                                                btn_icon,
+                                                self.quality_menu_open,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.touch_activity();
+                                                    this.toggle_quality_menu(cx);
+                                                }),
+                                            )
+                                        }))
                                         .child(player_icon_button(
                                             "ip-pip-btn",
                                             IconName::Pip,
@@ -2582,6 +2821,7 @@ impl Render for InbuiltPlayerView {
                                                     !this.subtitles_menu_open;
                                                 if this.subtitles_menu_open {
                                                     this.audio_menu_open = false;
+                                                    this.quality_menu_open = false;
                                                     this.info_panel_open = false;
                                                     this.episodes_drawer_open = false;
                                                 }
@@ -2599,6 +2839,7 @@ impl Render for InbuiltPlayerView {
                                                 this.touch_activity();
                                                 this.audio_menu_open = !this.audio_menu_open;
                                                 if this.audio_menu_open {
+                                                    this.quality_menu_open = false;
                                                     this.subtitles_menu_open = false;
                                                     this.info_panel_open = false;
                                                     this.episodes_drawer_open = false;
@@ -6000,6 +6241,48 @@ fn retire_image(image: Arc<RenderImage>, cx: &mut App) {
     });
 }
 
+/// Like [`player_icon_button`], with a short word in place of the picture.
+fn player_text_button(
+    id: &'static str,
+    label: String,
+    btn_sz: f32,
+    icon_sz: f32,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let eff = if active { 1.0 } else { transitions::is_hover_animated(id) };
+    div()
+        .id(id)
+        .relative()
+        .cursor(CursorStyle::PointingHand)
+        .h(px(btn_sz))
+        .px(px(btn_sz * 0.22))
+        .flex()
+        .items_center()
+        .text_size(px(icon_sz * 0.86))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(lerp_hsla(colors::white(), colors::on_accent(), eff))
+        .on_point(move |h, w, cx| {
+            transitions::set_target(id, if *h { 1.0 } else { 0.0 }, 140, w, cx);
+        })
+        .on_press(on_click)
+        .child(hover_pill_layer(eff, 0.0, radii::pill(), theme::with_alpha(colors::accent(), eff)))
+        .child(div().relative().child(label))
+}
+
+/// The place, among a file's subtitles or sound tracks, that best stands in for the one in use:
+/// the same place when the languages agree, else the first in that language.
+fn same_track(langs: &[Option<String>], place: usize, lang: Option<&str>) -> Option<usize> {
+    let agrees = |l: &Option<String>| match (l.as_deref(), lang) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (a, b) => a.is_none_or(|a| a == "und") && b.is_none_or(|b| b == "und"),
+    };
+    if langs.get(place).is_some_and(agrees) {
+        return Some(place);
+    }
+    langs.iter().position(agrees)
+}
+
 /// A button in the "Skip intros automatically?" card: solid white when `primary`, outlined otherwise.
 fn question_button(
     id: &'static str,
@@ -6842,5 +7125,17 @@ mod tests {
             30,
         );
         assert_eq!((sx, sy), (-64 - 464 - 30, 1440 - 261 - 30));
+    }
+
+    #[test]
+    fn another_version_keeps_the_language_in_use() {
+        let l = |v: &[&str]| v.iter().map(|s| (!s.is_empty()).then(|| s.to_string())).collect::<Vec<_>>();
+        assert_eq!(super::same_track(&l(&["eng", "por"]), 1, Some("por")), Some(1));
+        // Two in one language: the same one.
+        assert_eq!(super::same_track(&l(&["por", "por"]), 1, Some("por")), Some(1));
+        // Picture subtitles left out of the smaller file shift the others.
+        assert_eq!(super::same_track(&l(&["por"]), 2, Some("por")), Some(0));
+        assert_eq!(super::same_track(&l(&["eng"]), 0, Some("por")), None);
+        assert_eq!(super::same_track(&l(&["und"]), 0, None), Some(0));
     }
 }

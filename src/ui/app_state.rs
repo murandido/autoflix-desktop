@@ -3817,6 +3817,7 @@ impl CrustyFinState {
         live: Option<LiveStreamInfo>,
         cx: &mut Context<Self>,
     ) {
+        let full_item = item.clone();
         // The copy to play: on the server holding the picked version, with that server's ids.
         let Some((item, sess)) = self.playback_target(&item, source_override.as_ref()) else {
             self.show_toast(tr("The server this title is on isn't connected"), true, cx);
@@ -3886,6 +3887,7 @@ impl CrustyFinState {
                     let playback_sess = InbuiltPlaybackSession {
                         player: Arc::new(player),
                         item,
+                        full_item,
                         source_id: resolved_source_id,
                         stream_url,
                         stream_method_label: method_label,
