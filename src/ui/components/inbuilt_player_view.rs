@@ -575,7 +575,7 @@ impl InbuiltPlayerView {
     fn switch_to_episode(
         &mut self,
         ep: MediaItem,
-        mut window: Option<&mut Window>,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         self.touch_activity();
@@ -645,9 +645,9 @@ impl InbuiltPlayerView {
                 self.session = Some(next_sess);
                 self.last_frame_seq = 0;
                 if let Some(prev_img) = self.current_frame.take() {
-                    cx.drop_image(prev_img, window.as_deref_mut());
+                    retire_image(prev_img, cx);
                 }
-                self.release_trickplay(window.as_deref_mut(), cx);
+                self.release_trickplay(cx);
                 self.paused_since = None;
                 self.episodes_drawer_open = false;
                 self.season_dropdown_open = false;
@@ -739,10 +739,10 @@ impl InbuiltPlayerView {
     }
 
     /// Forget the trickplay frames and free their textures.
-    fn release_trickplay(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn release_trickplay(&mut self, cx: &mut Context<Self>) {
         if let Some(tp) = self.trickplay.take() {
             for (_, sheet) in tp.sheets {
-                cx.drop_image(sheet, window.as_deref_mut());
+                retire_image(sheet, cx);
             }
         }
     }
@@ -750,7 +750,7 @@ impl InbuiltPlayerView {
     /// Ask the playing version's server whether it generated trickplay frames. Each item starts
     /// with none, so a slow reply never shows the previous episode's frames.
     fn fetch_trickplay(&mut self, cx: &mut Context<Self>) {
-        self.release_trickplay(None, cx);
+        self.release_trickplay(cx);
         let Some(sess) = self.session.as_ref() else {
             return;
         };
@@ -891,7 +891,7 @@ impl InbuiltPlayerView {
                         tp.sheets.push((sheet, image));
                         if tp.sheets.len() > TRICKPLAY_SHEETS_KEPT {
                             let (_, oldest) = tp.sheets.remove(0);
-                            cx.drop_image(oldest, None);
+                            retire_image(oldest, cx);
                         }
                         cx.notify();
                     }
@@ -1281,9 +1281,9 @@ impl InbuiltPlayerView {
         self.transferred_to_pip = true;
         self.is_closed = true;
         if let Some(img) = self.current_frame.take() {
-            cx.drop_image(img, Some(window));
+            retire_image(img, cx);
         }
-        self.release_trickplay(Some(&mut *window), cx);
+        self.release_trickplay(cx);
 
         let state_entity = self.app_state.clone();
         let main_handle = window.window_handle();
@@ -1339,9 +1339,9 @@ impl InbuiltPlayerView {
             None
         };
         if let Some(img) = self.current_frame.take() {
-            cx.drop_image(img, None);
+            retire_image(img, cx);
         }
-        self.release_trickplay(None, cx);
+        self.release_trickplay(cx);
         cx.notify();
         stopped
     }
@@ -1362,17 +1362,17 @@ impl InbuiltPlayerView {
         };
         if let Some(window) = window {
             if let Some(img) = self.current_frame.take() {
-                cx.drop_image(img, Some(window));
+                retire_image(img, cx);
             }
-            self.release_trickplay(Some(&mut *window), cx);
+            self.release_trickplay(cx);
             if window.is_fullscreen() {
                 window.toggle_fullscreen();
             }
         } else {
             if let Some(img) = self.current_frame.take() {
-                cx.drop_image(img, None);
+                retire_image(img, cx);
             }
-            self.release_trickplay(None, cx);
+            self.release_trickplay(cx);
             cx.defer(|app| {
                 for handle in app.windows() {
                     let _ = handle.update(app, |_, win, _| {
@@ -4905,7 +4905,7 @@ impl InbuiltPipView {
         self.transferred_back = true;
         self.is_closed = true;
         if let Some(img) = self.current_frame.take() {
-            cx.drop_image(img, Some(window));
+            retire_image(img, cx);
         }
         self.app_state.update(cx, |state, cx| {
             state.activate_inbuilt_session(sess, cx);
@@ -4922,7 +4922,7 @@ impl InbuiltPipView {
         self.transferred_back = true;
         self.is_closed = true;
         if let Some(img) = self.current_frame.take() {
-            cx.drop_image(img, None);
+            retire_image(img, cx);
         }
     }
 
@@ -4933,7 +4933,7 @@ impl InbuiltPipView {
         self.is_closed = true;
         let has_win = window.is_some();
         if let Some(img) = self.current_frame.take() {
-            cx.drop_image(img, window);
+            retire_image(img, cx);
         }
         let mut stale_win = self.app_state.read(cx).active_pip_window;
         if !self.transferred_back
@@ -6195,6 +6195,27 @@ fn player_icon_button(
         .child(icon(ic, icon_sz, color))
 }
 
+/// Frees an image's texture once no window still has it to upload.
+///
+/// GPUI draws a changed window before handling a key, and only sends that drawing's new images to
+/// the graphics card with the next frame. Freeing one in between crashes the app, so this waits
+/// until a whole frame has been shown.
+fn retire_image(image: Arc<RenderImage>, cx: &mut App) {
+    // Deferred so the window handling the current event can be reached like the others.
+    cx.defer(move |cx| {
+        for handle in cx.windows() {
+            let image = image.clone();
+            let _ = handle.update(cx, |_, window, _| {
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, _| {
+                        let _ = window.drop_image(image);
+                    });
+                });
+            });
+        }
+    });
+}
+
 /// A button in the "Skip intros automatically?" card: solid white when `primary`, outlined otherwise.
 fn question_button(
     id: &'static str,
@@ -6691,7 +6712,7 @@ fn pull_frame_for_session(
     {
         let next_img = Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(buf), 1)));
         if let Some(prev) = current_frame.replace(next_img) {
-            cx.drop_image(prev, Some(window));
+            retire_image(prev, cx);
         }
         *last_frame_seq = seq;
     }

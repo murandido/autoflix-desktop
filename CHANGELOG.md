@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Interface language on first start**: until a language is chosen in Settings, CrustyFin follows the system's on platforms that give it in the environment (`LC_ALL`, `LC_MESSAGES` or `LANG`), when it has that language. Otherwise it starts in English.
 - **More of the interface is translated**: server and connection errors, like and vote counts, dates, artwork types and the "Direct Play" label now follow the interface language, in French too.
 
+### Fixed
+- The app could crash when a video was closed with a key right as a new frame arrived.
+
 ## [0.9.7] - 2026-12-22
 
 ### Added
