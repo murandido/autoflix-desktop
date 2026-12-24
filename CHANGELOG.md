@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Autoflix identity**: a new name, icon, typefaces and a single dark look with amber. Home opens on a label with what you were watching, genres are strips of tape, and the cover in focus colours the background.
 - **Everything from the keyboard**: the arrows, Enter and Esc reach every page, dialog and player menu, and going back returns to where you were. In the player, `A` opens the audio menu.
-- **Import page**: add movies and episodes to the server from an HTTP link, with their progress.
+- **Import page**: add movies and episodes to the server from an HTTP link, with their progress. Each import can also keep a 720p or a light 1080p copy, made by the server, with an estimate of the extra space.
 - **Label on pause**: the title, the time left and when it ends.
 - **Brazilian Portuguese**: **Settings → Home & Interface → Interface language** now offers Português (Brasil). In **Info on hover**, a Portuguese dub reads "Dublado" and the original language with Portuguese subtitles "Legendado"; times read in 24 hours.
 

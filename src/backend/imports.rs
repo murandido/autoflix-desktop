@@ -49,6 +49,73 @@ impl ImportStatus {
     }
 }
 
+/// A smaller version the server can make once the original has arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VersionKind {
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "1080p")]
+    P1080,
+}
+
+impl VersionKind {
+    pub const ALL: [Self; 2] = [Self::P720, Self::P1080];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::P720 => "720p",
+            Self::P1080 => tr("1080p light"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionStatus {
+    Pending,
+    WaitingSpace,
+    Converting,
+    Done,
+    Skipped,
+    Failed,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
+}
+
+impl VersionStatus {
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Done | Self::Skipped | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportVersion {
+    pub kind: VersionKind,
+    pub status: VersionStatus,
+    pub progress: f32,
+    pub estimate: Option<u64>,
+    pub size: Option<u64>,
+    pub note: Option<String>,
+}
+
+/// What a link's smaller versions would take, before importing it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Estimate {
+    /// Whether this server makes smaller versions at all.
+    pub available: bool,
+    pub versions: Vec<VersionEstimate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct VersionEstimate {
+    pub kind: VersionKind,
+    /// At most this many bytes.
+    pub size: Option<u64>,
+    /// Why the server wouldn't make this one.
+    pub skipped: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImportJob {
     pub id: String,
@@ -57,9 +124,16 @@ pub struct ImportJob {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub versions: Vec<ImportVersion>,
 }
 
 impl ImportJob {
+    /// The original is in and so is every version asked for.
+    pub fn is_settled(&self) -> bool {
+        self.status.is_finished() && self.versions.iter().all(|v| v.status.is_finished())
+    }
+
     /// How much has arrived, from 0 to 1, when the size is known.
     pub fn progress(&self) -> Option<f32> {
         let total = self.total.filter(|t| *t > 0)?;
@@ -89,12 +163,12 @@ impl ImportClient {
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http
-            .request(method, format!("{}/autoflix/imports{path}", self.base))
+            .request(method, format!("{}/autoflix/{path}", self.base))
             .headers(JellyfinService::auth_headers(&self.base, Some(&self.token)))
     }
 
     pub async fn list(&self) -> Result<Vec<ImportJob>> {
-        let resp = self.request(Method::GET, "").send().await?;
+        let resp = self.request(Method::GET, "imports").send().await?;
         // Jellyfin itself answers 404 here: the app is connected past the proxy.
         if resp.status() == StatusCode::NOT_FOUND {
             bail!(tr("This server address has no import service"));
@@ -106,15 +180,25 @@ impl ImportClient {
             .context(tr("The import service sent an unexpected answer"))
     }
 
-    pub async fn add(&self, url: &str, media: &ImportMedia) -> Result<()> {
-        let body = serde_json::json!({ "url": url, "media": media });
-        accepted(self.request(Method::POST, "").json(&body).send().await?).await?;
+    pub async fn add(&self, url: &str, media: &ImportMedia, versions: &[VersionKind]) -> Result<()> {
+        let body = serde_json::json!({ "url": url, "media": media, "versions": versions });
+        accepted(self.request(Method::POST, "imports").json(&body).send().await?).await?;
         Ok(())
+    }
+
+    /// Measures the video behind `url`; `None` from a server too old to know how.
+    pub async fn estimate(&self, url: &str) -> Result<Option<Estimate>> {
+        let body = serde_json::json!({ "url": url });
+        let resp = self.request(Method::POST, "estimate").timeout(Duration::from_secs(40)).json(&body).send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(accepted(resp).await?.json().await?))
     }
 
     /// Cancels an import under way, or takes a finished one off the list.
     pub async fn remove(&self, id: &str) -> Result<()> {
-        let path = format!("/{}", urlencoding::encode(id));
+        let path = format!("imports/{}", urlencoding::encode(id));
         accepted(self.request(Method::DELETE, &path).send().await?).await?;
         Ok(())
     }
@@ -220,6 +304,24 @@ mod tests {
     }
 
     #[test]
+    fn versions_read_the_service_format() {
+        let job: ImportJob = serde_json::from_str(
+            r#"{"id":"a","media":{"type":"movie","title":"M","year":2008},"status":"done","downloaded":5,"total":5,"error":null,
+                "versions":[{"kind":"720p","status":"converting","progress":0.5,"estimate":900,"size":null,"note":null,"crashes":0},
+                            {"kind":"1080p","status":"skipped","progress":0.0,"estimate":null,"size":null,"note":"leve"}]}"#,
+        )
+        .unwrap();
+        assert!(job.status.is_finished() && !job.is_settled());
+        assert_eq!((job.versions[0].kind, job.versions[1].status), (VersionKind::P720, VersionStatus::Skipped));
+        assert_eq!(serde_json::to_string(&VersionKind::ALL).unwrap(), r#"["720p","1080p"]"#);
+        let e: Estimate = serde_json::from_str(
+            r#"{"available":true,"original":3,"versions":[{"kind":"720p","size":9},{"kind":"1080p","skipped":"leve"}]}"#,
+        )
+        .unwrap();
+        assert_eq!((e.versions[0].size, e.versions[1].skipped.as_deref()), (Some(9), Some("leve")));
+    }
+
+    #[test]
     fn jobs_read_the_service_format() {
         let jobs: Vec<ImportJob> = serde_json::from_str(
             r#"[{"id":"a","url":"http://x/a.mkv","media":{"type":"episode","title":"Dark","year":null,"season":1,"episode":2},
@@ -240,10 +342,10 @@ mod tests {
         let var = |k: &str| std::env::var(k).unwrap();
         let client = ImportClient::new(&var("AUTOFLIX_URL"), &var("AUTOFLIX_TOKEN"));
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None }).await;
+            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None }, &[]).await;
             assert!(refused.unwrap_err().to_string().contains("torrent"));
             let title = format!("Import test {}", std::process::id());
-            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None }).await.unwrap();
+            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None }, &[]).await.unwrap();
             for _ in 0..60 {
                 let jobs = client.list().await.unwrap();
                 let job = jobs.iter().find(|j| j.media.label() == title).unwrap();

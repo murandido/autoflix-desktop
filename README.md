@@ -15,7 +15,8 @@ ser usado do sofá com um teclado sem fio.
 - **Filmes e Séries** com filtro por gênero, por não assistidos e por favoritos.
 - **Ficha** com sinopse, direção, versões, faixas de áudio e legendas, temporadas e episódios.
 - **Importar**: cola-se um link HTTP e o servidor baixa o filme ou episódio direto para a biblioteca
-  (precisa da `autoflix-api`, no repositório do servidor).
+  (precisa da `autoflix-api`, no repositório do servidor). Dá para guardar também uma cópia em 720p
+  ou 1080p leve, com a estimativa de espaço antes de importar.
 - **Player próprio** (libmpv), com pular abertura, próximo episódio, picture-in-picture, legendas
   ajustáveis e retomada de onde parou. Também abre em players externos: MPV, VLC, Celluloid e outros.
 - **Vários servidores** juntos em uma biblioteca só, música, TV ao vivo e pessoas do elenco.

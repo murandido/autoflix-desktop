@@ -9,7 +9,8 @@ use gpui::{
 };
 
 use crate::backend::imports::{
-    ImportClient, ImportJob, ImportMedia, ImportStatus, guess_from_link,
+    Estimate, ImportClient, ImportJob, ImportMedia, ImportStatus, ImportVersion, VersionKind,
+    VersionStatus, guess_from_link,
 };
 use crate::backend::jellyfin::user_facing_error;
 use crate::i18n::{tr, trf};
@@ -34,6 +35,11 @@ pub struct ImportPage {
     episode: Entity<TextInput>,
     /// The title last filled in from the link; one the user typed is never replaced.
     guessed_title: String,
+    /// The smaller versions to keep along with the original.
+    versions: Vec<VersionKind>,
+    /// What the link in the form measured, and that link.
+    estimate: Option<(String, Estimate)>,
+    measuring: Option<String>,
     jobs: Vec<ImportJob>,
     /// Imports seen under way, to announce when they finish.
     running: HashSet<String>,
@@ -70,6 +76,7 @@ impl ImportPage {
         subs.push(cx.subscribe(&link, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Change(text) = ev {
                 this.fill_from_link(text, cx);
+                this.measure(cx);
             }
         }));
 
@@ -83,6 +90,9 @@ impl ImportPage {
             season,
             episode,
             guessed_title: String::new(),
+            versions: Vec::new(),
+            estimate: None,
+            measuring: None,
             jobs: Vec::new(),
             running: HashSet::new(),
             loading: true,
@@ -141,6 +151,48 @@ impl ImportPage {
         self.episode.update(cx, |i, cx| i.set_text(number(guess.episode.map(|e| e.1)), cx));
     }
 
+    /// Asks the server how much room the smaller versions would take, once one is wanted and the
+    /// link has settled.
+    fn measure(&mut self, cx: &mut Context<Self>) {
+        let link = self.link.read(cx).text().trim().to_string();
+        let known = self.estimate.as_ref().is_some_and(|(l, _)| *l == link);
+        if self.versions.is_empty() || known || !link.contains("://") {
+            self.measuring = None;
+            return;
+        }
+        if self.measuring.as_ref() == Some(&link) {
+            return;
+        }
+        let Some(client) = self.client(cx) else {
+            return;
+        };
+        self.measuring = Some(link.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let current = this.update(cx, |this, _| this.measuring.as_ref() == Some(&link));
+            if !current.unwrap_or(false) {
+                return;
+            }
+            let asked = link.clone();
+            let res = crate::tokio_rt::run_tokio(async move { client.estimate(&asked).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.measuring.as_ref() != Some(&link) {
+                    return;
+                }
+                this.measuring = None;
+                // A link that can't be measured can still be imported; it just shows no size.
+                let found = match res {
+                    Ok(Some(e)) => e,
+                    Ok(None) => Estimate::default(),
+                    Err(_) => Estimate { available: true, versions: Vec::new() },
+                };
+                this.estimate = Some((link, found));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn collect(&self, cx: &Context<Self>) -> Result<(String, ImportMedia), &'static str> {
         let text = |i: &Entity<TextInput>| i.read(cx).text().trim().to_string();
         let number = |i: &Entity<TextInput>| text(i).parse::<u16>().ok();
@@ -185,8 +237,9 @@ impl ImportPage {
         };
         self.form_error = None;
         self.sending = true;
+        let versions = self.versions.clone();
         cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move { client.add(&link, &media).await }).await;
+            let res = crate::tokio_rt::run_tokio(async move { client.add(&link, &media, &versions).await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
                 match res {
@@ -251,7 +304,7 @@ impl ImportPage {
                 self.app_state.update(cx, |st, cx| st.show_toast(text, false, cx));
             }
         }
-        self.running = jobs.iter().filter(|j| !j.status.is_finished()).map(|j| j.id.clone()).collect();
+        self.running = jobs.iter().filter(|j| !j.is_settled()).map(|j| j.id.clone()).collect();
         self.jobs = jobs;
     }
 
@@ -338,6 +391,7 @@ impl ImportPage {
                         .child(div().w(px(small)).child(field(tr("Episode"), &self.episode, metrics, window, cx))),
                 )
             })
+            .child(self.render_versions(metrics, cx))
             .when_some(self.form_error.clone(), |form, e| form.child(notice(e, metrics)))
             .child(
                 div().mt(px(metrics.d(14.))).flex().when(self.sending, |d| d.opacity(0.6)).child(button(
@@ -350,6 +404,160 @@ impl ImportPage {
                     move |_, _, cx| this.update(cx, |this, cx| this.submit(cx)),
                 )),
             )
+    }
+
+    /// The smaller versions to make, each a switch that says how much room it takes.
+    fn render_versions(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
+        let link = self.link.read(cx).text().trim().to_string();
+        let estimate = self.estimate.as_ref().filter(|(l, _)| *l == link).map(|(_, e)| e);
+        let measuring = self.measuring.is_some();
+        let choices = VersionKind::ALL.map(|kind| {
+            let on = self.versions.contains(&kind);
+            let id = match kind {
+                VersionKind::P720 => "import-720p",
+                VersionKind::P1080 => "import-1080p",
+            };
+            let found = estimate.and_then(|e| e.versions.iter().find(|v| v.kind == kind));
+            let detail = match (on, estimate, found) {
+                (false, ..) => match kind {
+                    VersionKind::P720 => tr("For a slow connection or the phone").to_string(),
+                    VersionKind::P1080 => tr("Full picture at a fraction of the size").to_string(),
+                },
+                (_, Some(e), _) if !e.available => tr("This server doesn't make smaller versions").to_string(),
+                (_, _, Some(v)) => match (&v.skipped, v.size) {
+                    (Some(why), _) => trf("Won't be made: {}", &[why]),
+                    (_, Some(size)) => trf("Up to {} more", &[&format_bytes(Some(size as i64))]),
+                    _ => tr("The size shows up after the download").to_string(),
+                },
+                _ if measuring => tr("Measuring the video…").to_string(),
+                (_, Some(_), None) => tr("The size shows up after the download").to_string(),
+                _ => tr("The size shows up with the link").to_string(),
+            };
+            let t = transitions::is_hover_animated(id);
+            let filled = lerp_hsla(colors::ink_alpha(if on { 0.16 } else { 0.07 }), colors::accent(), t);
+            let ink = |quiet: gpui::Hsla| lerp_hsla(quiet, colors::on_accent(), t);
+            div()
+                .id(id)
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .cursor(CursorStyle::PointingHand)
+                .px(px(metrics.d(22.)))
+                .py(px(metrics.d(18.)))
+                .rounded(radii::pill())
+                .bg(filled)
+                .flex()
+                .items_center()
+                .gap(px(metrics.d(18.)))
+                .on_point(move |on, window, cx| {
+                    transitions::set_target(id, if *on { 1.0 } else { 0.0 }, 140, window, cx);
+                })
+                .on_press(cx.listener(move |this, _, _, cx| {
+                    if on {
+                        this.versions.retain(|k| *k != kind);
+                    } else {
+                        this.versions.push(kind);
+                    }
+                    this.measure(cx);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(metrics.d(38.)))
+                        .rounded(px(metrics.d(4.)))
+                        .bg(if on { ink(colors::accent()) } else { ink(colors::ink_alpha(0.16)) })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| {
+                            d.child(icon(
+                                IconName::Check,
+                                metrics.d(28.),
+                                lerp_hsla(colors::on_accent(), colors::accent(), t),
+                            ))
+                        }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .line_height(relative(1.3))
+                        .child(
+                            div()
+                                .text_size(px(metrics.d(28.)))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(ink(colors::text_primary()))
+                                .child(kind.label()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(metrics.d(22.)))
+                                .text_color(ink(colors::text_secondary()))
+                                .child(detail),
+                        ),
+                )
+        });
+        div()
+            .mt(px(metrics.d(8.)))
+            .mb(px(metrics.d(20.)))
+            .child(
+                div()
+                    .mb(px(metrics.d(12.)))
+                    .text_size(px(metrics.d(25.)))
+                    .text_color(colors::text_secondary())
+                    .child(tr("Also keep a smaller version")),
+            )
+            .child(div().flex().gap(px(metrics.d(16.))).children(choices))
+    }
+
+    /// One line per smaller version of an import, under its bar.
+    fn render_version_line(&self, v: &ImportVersion, metrics: &DisplayMetrics) -> impl IntoElement {
+        let size = |n: u64| format_bytes(Some(n.min(i64::MAX as u64) as i64));
+        let state = match v.status {
+            VersionStatus::Pending => match v.estimate {
+                Some(n) => trf("waiting, up to {}", &[&size(n)]),
+                None => tr("waiting").to_string(),
+            },
+            VersionStatus::WaitingSpace => tr("waiting for disk space").to_string(),
+            VersionStatus::Converting => trf("converting, {}%", &[&(v.progress * 100.0).floor()]),
+            VersionStatus::Done => v.size.map_or_else(|| tr("ready").to_string(), |n| trf("ready, {}", &[&size(n)])),
+            VersionStatus::Skipped => tr("not made").to_string(),
+            VersionStatus::Failed => tr("failed").to_string(),
+            VersionStatus::Cancelled => tr("canceled").to_string(),
+            VersionStatus::Unknown => tr("Unknown").to_string(),
+        };
+        let text = match &v.note {
+            Some(note) => format!("{state}: {note}"),
+            None => state,
+        };
+        let failed = v.status == VersionStatus::Failed;
+        let filled = if v.status == VersionStatus::Converting { v.progress.clamp(0.0, 1.0) } else { 0.0 };
+        div()
+            .mt(px(metrics.d(8.)))
+            .px(px(metrics.d(26.)))
+            .text_size(px(metrics.d(23.)))
+            .line_height(relative(1.3))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(metrics.d(12.)))
+                    .child(div().flex_shrink_0().font_weight(gpui::FontWeight::BOLD).child(v.kind.label()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(if failed { colors::red_light() } else { colors::text_secondary() })
+                            .child(text),
+                    ),
+            )
+            .when(v.status == VersionStatus::Converting, |d| {
+                d.child(
+                    div()
+                        .mt(px(metrics.d(6.)))
+                        .h(px(metrics.d(6.)))
+                        .bg(colors::ink_alpha(0.12))
+                        .child(div().h_full().w(relative(filled)).bg(colors::accent())),
+                )
+            })
     }
 
     /// A download is a bar that fills with amber, its text turning to ink where it has.
@@ -470,8 +678,9 @@ impl ImportPage {
             });
         div()
             .w(px(w))
-            .mb(px(metrics.d(16.)))
+            .mb(px(metrics.d(if job.versions.is_empty() { 16. } else { 28. })))
             .child(bar)
+            .children(job.versions.iter().map(|v| self.render_version_line(v, metrics)))
     }
 
     fn render_jobs(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
@@ -485,7 +694,7 @@ impl ImportPage {
         };
         let quiet = self.jobs.is_empty() && self.list_error.is_none();
         let (finished, running): (Vec<_>, Vec<_>) =
-            self.jobs.iter().partition(|j| j.status.is_finished());
+            self.jobs.iter().partition(|j| j.is_settled());
         let mut list = div()
             .w(px(metrics.d(640.)))
             .flex_shrink_0()
