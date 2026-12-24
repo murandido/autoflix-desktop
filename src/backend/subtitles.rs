@@ -8,7 +8,7 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::Deserialize;
 
 use crate::backend::audio_ranker::normalize_language_code;
-use crate::backend::imports::{ImportClient, accepted, guess_from_name};
+use crate::backend::imports::{AudioTag, ImportClient, accepted, guess_from_name};
 use crate::i18n::{Language, language, tr};
 
 const EXTENSIONS: [&str; 4] = ["srt", "ass", "ssa", "vtt"];
@@ -134,6 +134,11 @@ pub struct Shelf {
     pub season: Option<u16>,
     pub episode: Option<u16>,
     pub files: Vec<Edition>,
+    /// The title and year that put another file beside these, which may not be the ones shown.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub year: Option<u16>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -141,6 +146,8 @@ pub struct Edition {
     pub path: String,
     /// What tells this file from the others of the title, as "Dublado".
     pub edition: Option<String>,
+    #[serde(default)]
+    pub audio: Option<AudioTag>,
     pub subtitles: Vec<Kept>,
 }
 
@@ -170,6 +177,19 @@ impl Shelf {
 }
 
 impl ImportClient {
+    /// Puts, changes or takes off the tag of files of `item`. What the item became on the server,
+    /// when it is already known: a renamed file is a new item to Jellyfin.
+    pub async fn set_audio(&self, item: &str, files: &[String], audio: Option<AudioTag>) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Now {
+            item: Option<String>,
+        }
+        let body = serde_json::json!({ "item": item, "files": files, "audio": audio });
+        // The server itself waits a while for Jellyfin before it answers.
+        let resp = self.request(Method::PUT, "library/audio").timeout(Duration::from_secs(150)).json(&body).send().await?;
+        Ok(accepted(resp).await?.json::<Now>().await?.item)
+    }
+
     pub async fn subtitles(&self, item: &str) -> Result<Vec<Shelf>> {
         let req = self.request(Method::GET, "library/subtitles").query(&[("item", item)]);
         let resp = req.timeout(Duration::from_secs(40)).send().await?;

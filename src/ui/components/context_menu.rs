@@ -81,13 +81,19 @@ pub fn render_context_menu(
     let can_watch = item.media_type.as_deref().is_some_and(|kind| {
         ["Movie", "Series", "Season", "Episode"].iter().any(|k| kind.eq_ignore_ascii_case(k))
     });
+    // Imports go to the main server.
+    let can_add_version = show_admin && can_watch && {
+        let (its, main) = (state.admin_session(admin_origin.as_deref()), state.admin_session(None));
+        its.zip(main).is_some_and(|(i, m)| (&i.server_url, &i.token) == (&m.server_url, &m.token))
+    };
     let watched = item.state_for(admin_origin.as_deref(), &admin_id).played.unwrap_or(false);
     let rows = (can_open_series as u8)
         + (can_watch as u8)
         + (in_continue_watching as u8)
         + (in_next_up as u8)
         + if show_admin { 4u8 } else { 0 }
-        + (show_admin && can_watch) as u8
+        + if show_admin && can_watch { 3u8 } else { 0 }
+        + can_add_version as u8
         + (show_media_info as u8)
         + (!hide_copy_url as u8)
         + versions.len().min(20) as u8;
@@ -281,6 +287,31 @@ pub fn render_context_menu(
                             });
                         },
                     ))
+                })
+                .when(can_add_version, |col| {
+                    let (st, id) = (entity.clone(), admin_id.clone());
+                    col.child(ctx_row("ctx-add-version", IconName::Plus, tr("Add another version"), move |cx| {
+                        st.update(cx, |s, cx| {
+                            s.context_menu = None;
+                            s.version_of = Some(id.clone());
+                            s.select_nav_view(crate::ui::app_state::IMPORT_VIEW, cx);
+                        });
+                    }))
+                })
+                .when(show_admin && can_watch, |col| {
+                    let st = entity.clone();
+                    let modal = ActiveModal::AudioTag {
+                        item_id: admin_id.clone(),
+                        title: item.title.clone(),
+                        origin: admin_origin.clone(),
+                    };
+                    col.child(ctx_row("ctx-audio-tag", IconName::Languages, tr("Audio tag"), move |cx| {
+                        st.update(cx, |s, cx| {
+                            s.context_menu = None;
+                            s.active_modal = Some(modal.clone());
+                            cx.notify();
+                        });
+                    }))
                 })
                 .when(show_admin && can_watch, |col| {
                     let st = entity.clone();

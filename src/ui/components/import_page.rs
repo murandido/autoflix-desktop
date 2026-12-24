@@ -18,7 +18,7 @@ use crate::i18n::{tr, trf};
 use crate::backend::languages::{canonical_code, own_language};
 use crate::backend::local_audio::{Reason, listen, suggest};
 use crate::backend::pc_convert::Phase;
-use crate::backend::subtitles::{SubtitleFile, beside, subtitles_in};
+use crate::backend::subtitles::{Shelf, SubtitleFile, beside, subtitles_in};
 use crate::backend::uploads::{Upload, local_video, videos_in};
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::app_state::pc_convert::Hold;
@@ -42,6 +42,40 @@ struct Picked {
     episode: u16,
 }
 
+/// A title already in the library that is getting another file.
+struct Beside {
+    title: String,
+    year: Option<u16>,
+    shelves: Vec<Shelf>,
+}
+
+impl Beside {
+    fn label(&self) -> String {
+        match self.year {
+            Some(y) => format!("{} ({y})", self.title),
+            None => self.title.clone(),
+        }
+    }
+
+    /// The film or the single episode it is; `None` for a season or a series.
+    fn only(&self) -> Option<&Shelf> {
+        match self.shelves.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    /// Whether what is already there of the same film or episode has this tag too.
+    fn has(&self, media: &ImportMedia) -> bool {
+        let (ImportMedia::Movie { audio, .. } | ImportMedia::Episode { audio, .. }) = media;
+        let at = match media {
+            ImportMedia::Movie { .. } => None,
+            ImportMedia::Episode { season, episode, .. } => Some((*season, *episode)),
+        };
+        self.shelves.iter().filter(|s| s.season.zip(s.episode) == at).flat_map(|s| &s.files).any(|f| f.audio == *audio)
+    }
+}
+
 /// Where the video in the form comes from.
 enum Source {
     Link(String),
@@ -61,6 +95,9 @@ pub struct ImportPage {
     year: Entity<TextInput>,
     season: Entity<TextInput>,
     episode: Entity<TextInput>,
+    /// The title the file goes beside, when it isn't a new one.
+    beside: Option<Beside>,
+    looking: bool,
     /// Several episodes chosen at once, in place of the link and the numbers.
     picked: Vec<Picked>,
     /// Subtitle files to go along.
@@ -131,6 +168,8 @@ impl ImportPage {
             year,
             season,
             episode,
+            beside: None,
+            looking: false,
             picked: Vec::new(),
             subtitles: Vec::new(),
             audio: None,
@@ -181,9 +220,71 @@ impl ImportPage {
         self.client.clone()
     }
 
+    /// Opens the form for another file of a title already there. The name comes from its folder:
+    /// the one in the catalogue may be translated, and would make it a title of its own.
+    pub fn add_version_of(&mut self, item: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client(cx) else {
+            self.form_error = Some(tr("Only the server's administrators can import").to_string());
+            return;
+        };
+        self.looking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = crate::tokio_rt::run_tokio(async move { client.subtitles(&item).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.looking = false;
+                cx.notify();
+                let shelves = match res {
+                    Ok(s) => s,
+                    Err(e) => return this.form_error = Some(user_facing_error(&e)),
+                };
+                let name = shelves.iter().find_map(|s| Some((s.title.clone()?, s.year)));
+                let Some((title, year)) = name else {
+                    let why = tr("The files of this title have names in another pattern, and Jellyfin would show a new one as another title.");
+                    return this.form_error = Some(why.to_string());
+                };
+                this.is_episode = shelves.iter().any(|s| s.episode.is_some());
+                let number = |n: Option<u16>| n.map(|n| n.to_string()).unwrap_or_default();
+                let only = shelves.first().filter(|_| shelves.len() == 1);
+                let (season, episode) = (number(only.and_then(|s| s.season)), number(only.and_then(|s| s.episode)));
+                this.title.update(cx, |i, cx| i.set_text(title.clone(), cx));
+                this.year.update(cx, |i, cx| i.set_text(number(year), cx));
+                this.season.update(cx, |i, cx| i.set_text(season, cx));
+                this.episode.update(cx, |i, cx| i.set_text(episode, cx));
+                this.beside = Some(Beside { title, year, shelves });
+            });
+        })
+        .detach();
+    }
+
+    /// Back to importing a new title.
+    fn leave_title(&mut self, cx: &mut Context<Self>) {
+        self.beside = None;
+        self.form_error = None;
+        self.guessed_title.clear();
+        for i in [&self.title, &self.year, &self.season, &self.episode] {
+            i.update(cx, |i, cx| i.clear(cx));
+        }
+        let link = self.link.read(cx).text().to_string();
+        self.fill_from_link(&link, cx);
+    }
+
     fn fill_from_link(&mut self, link: &str, cx: &mut Context<Self>) {
         self.form_error = None;
         cx.notify();
+        if let Some(beside) = &self.beside {
+            // The title is settled; of a series, the name still says which episode.
+            let name = match local_video(link) {
+                Some(file) => guess_from_name(&file_name(&file)),
+                None => guess_from_link(link),
+            };
+            let numbers = name.and_then(|g| g.episode).filter(|_| self.is_episode && beside.only().is_none());
+            if let Some((season, episode)) = numbers {
+                self.season.update(cx, |i, cx| i.set_text(season.to_string(), cx));
+                self.episode.update(cx, |i, cx| i.set_text(episode.to_string(), cx));
+            }
+            return;
+        }
         let current = self.title.read(cx).text().to_string();
         if !current.is_empty() && current != self.guessed_title {
             return;
@@ -247,6 +348,9 @@ impl ImportPage {
                 self.suggest_audio(&text, cx);
                 self.measure(cx);
             }
+            _ if self.beside.as_ref().is_some_and(|b| b.only().is_some()) => {
+                self.form_error = Some(tr("Choose one video at a time here").to_string());
+            }
             files => self.take_episodes(files, cx),
         }
     }
@@ -275,6 +379,9 @@ impl ImportPage {
         // A season comes from one place, so one episode speaks for all.
         let one = self.picked[0].path.to_string_lossy().into_owned();
         self.suggest_audio(&one, cx);
+        if self.beside.is_some() {
+            return;
+        }
         self.guessed_title = guess.title.clone();
         self.title.update(cx, |i, cx| i.set_text(guess.title, cx));
         let year = guess.year.map(|y| y.to_string()).unwrap_or_default();
@@ -435,7 +542,15 @@ impl ImportPage {
             return;
         }
         cx.notify();
+        let taken = |form: &[(Source, ImportMedia)]| self.beside.as_ref().is_some_and(|b| form.iter().any(|(_, m)| b.has(m)));
         let wanted = match self.collect(cx) {
+            Ok(form) if taken(&form) => {
+                self.form_error = Some(match self.audio {
+                    Some(tag) => trf("There is already a file marked {}. Mark this one differently.", &[&tag.label()]),
+                    None => tr("Mark the audio of this file, to tell it from the one already there").to_string(),
+                });
+                return;
+            }
             Ok(form) => form,
             Err(e) => {
                 self.form_error = Some(e.to_string());
@@ -545,7 +660,11 @@ impl ImportPage {
             self.set_suggestion(None);
         }
         self.link.update(cx, |i, cx| i.clear(cx));
-        if self.is_episode && !several {
+        let another_goes_there = self.is_episode && !several && self.beside.as_ref().is_none_or(|b| b.only().is_none());
+        if !another_goes_there {
+            self.beside = None;
+        }
+        if another_goes_there {
             // Kept as if typed, so the next link doesn't rename the series.
             self.guessed_title.clear();
             let next = self.episode.read(cx).text().trim().parse::<u16>().map_or(1, |e| e.saturating_add(1));
@@ -664,8 +783,10 @@ impl ImportPage {
         div()
             .flex_1()
             .min_w_0()
+            .when(self.looking, |form| form.child(self.render_looking(metrics)))
+            .when_some(self.beside.as_ref(), |form, b| form.child(self.render_beside(b, metrics, cx)))
             .when(self.picked.is_empty(), |form| {
-                form.child(kinds).child(
+                form.when(self.beside.is_none(), |form| form.child(kinds)).child(
                     div()
                         .flex()
                         .items_end()
@@ -686,14 +807,16 @@ impl ImportPage {
                 )
             })
             .when(!self.picked.is_empty(), |form| form.child(self.render_picked(metrics, cx)))
-            .child(
-                div()
-                    .flex()
-                    .gap(gap)
-                    .child(div().flex_1().min_w_0().child(field(tr("Title"), &self.title, metrics, window, cx)))
-                    .child(div().w(px(small)).child(field(tr("Year"), &self.year, metrics, window, cx))),
-            )
-            .when(self.is_episode && self.picked.is_empty(), |form| {
+            .when(self.beside.is_none(), |form| {
+                form.child(
+                    div()
+                        .flex()
+                        .gap(gap)
+                        .child(div().flex_1().min_w_0().child(field(tr("Title"), &self.title, metrics, window, cx)))
+                        .child(div().w(px(small)).child(field(tr("Year"), &self.year, metrics, window, cx))),
+                )
+            })
+            .when(self.is_episode && self.picked.is_empty() && self.beside.as_ref().is_none_or(|b| b.only().is_none()), |form| {
                 form.child(
                     div()
                         .flex()
@@ -719,6 +842,54 @@ impl ImportPage {
                     move |_, _, cx| this.update(cx, |this, cx| this.submit(cx)),
                 )),
             )
+    }
+
+    fn render_looking(&self, metrics: &DisplayMetrics) -> impl IntoElement {
+        div().mb(px(metrics.d(24.))).text_size(px(metrics.d(25.))).text_color(colors::text_secondary()).child(tr("Looking at what is already there…"))
+    }
+
+    /// Which title the file goes beside, and what it already has.
+    fn render_beside(&self, b: &Beside, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let name = match b.only().and_then(|s| s.season.zip(s.episode)) {
+            Some((s, e)) => format!("{} S{s:02}E{e:02}", b.label()),
+            None => b.label(),
+        };
+        let mut there: Vec<&str> = Vec::new();
+        for f in b.shelves.iter().flat_map(|s| &s.files) {
+            let tag = f.audio.map_or(tr("a file with no tag"), AudioTag::label);
+            if !there.contains(&tag) {
+                there.push(tag);
+            }
+        }
+        div()
+            .mb(px(metrics.d(30.)))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(metrics.d(22.)))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(metrics.d(29.)))
+                            .line_height(relative(1.3))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(trf("Another version of {}", &[&name])),
+                    )
+                    .child(
+                        div()
+                            .mt(px(metrics.d(4.)))
+                            .text_size(px(metrics.d(24.)))
+                            .line_height(relative(1.35))
+                            .text_color(colors::text_secondary())
+                            .child(trf("Already there: {}", &[&there.join(", ")])),
+                    ),
+            )
+            .child(div().flex_shrink_0().child(button("import-new-title", None, tr("Cancel"), On::Page, false, metrics, move |_, _, cx| {
+                this.update(cx, |this, cx| this.leave_title(cx))
+            })))
     }
 
     fn render_subtitles(&self, metrics: &DisplayMetrics, cx: &mut Context<Self>) -> impl IntoElement {
@@ -982,6 +1153,9 @@ impl ImportPage {
         if let Some(SendState::Sending(n)) = here {
             job.downloaded = n.max(job.downloaded);
         }
+        if let (Some(SendState::Sent), Some(total)) = (&here, job.total) {
+            job.downloaded = total;
+        }
         let job = &job;
         let uploading = job.status == ImportStatus::Uploading;
         let arrived = uploading && job.total == Some(job.downloaded);
@@ -991,9 +1165,11 @@ impl ImportPage {
             ImportStatus::Downloading => tr("Downloading"),
             ImportStatus::Uploading if arrived => tr("Saving to the library"),
             ImportStatus::Uploading => match &here {
-                Some(SendState::Sending(_)) => tr("Sending"),
+                Some(SendState::Sending(_) | SendState::Sent) => tr("Sending"),
                 Some(SendState::Held(_)) => tr("On hold"),
                 Some(SendState::InLine) => tr("In line to be sent"),
+                // Just announced from this form, and about to start.
+                None if self.sending => tr("Sending"),
                 None => tr("Sending from another computer"),
             },
             ImportStatus::Processing => tr("Saving to the library"),
@@ -1002,7 +1178,7 @@ impl ImportPage {
             ImportStatus::Cancelled => tr("Canceled"),
             ImportStatus::Unknown => tr("Unknown"),
         };
-        let moving = matches!(here, None | Some(SendState::Sending(_)));
+        let moving = matches!(here, None | Some(SendState::Sending(_) | SendState::Sent));
         let downloading = job.status == ImportStatus::Downloading || (uploading && !arrived && moving);
         let size = |n: u64| format_bytes(Some(n.min(i64::MAX as u64) as i64));
         let detail = match (downloading, job.progress()) {
@@ -1236,4 +1412,31 @@ fn notice(text: String, metrics: &DisplayMetrics) -> impl IntoElement {
         .line_height(relative(1.4))
         .text_color(colors::red_light())
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_file_of_a_title_needs_a_tag_of_its_own() {
+        let shelf = |episode: Option<u16>, audio: &str| {
+            serde_json::json!({"label": "x", "season": episode.map(|_| 1), "episode": episode, "title": "The Matrix", "year": 1999,
+                "files": [{"path": "p", "edition": null, "audio": audio, "subtitles": []}]})
+        };
+        let beside = |shelves: Vec<serde_json::Value>| Beside {
+            title: "The Matrix".into(),
+            year: Some(1999),
+            shelves: serde_json::from_value(shelves.into()).unwrap(),
+        };
+        let film = |audio| ImportMedia::Movie { title: "The Matrix".into(), year: Some(1999), audio };
+        let one = beside(vec![shelf(None, "dubbed")]);
+        assert!(one.has(&film(Some(AudioTag::Dubbed))));
+        assert!(!one.has(&film(Some(AudioTag::Subtitled))) && !one.has(&film(None)));
+
+        let series = beside(vec![shelf(Some(1), "dubbed"), shelf(Some(2), "subtitled")]);
+        let ep = |episode, audio| ImportMedia::Episode { title: "x".into(), year: None, season: 1, episode, audio: Some(audio) };
+        assert!(series.only().is_none());
+        assert!(series.has(&ep(2, AudioTag::Subtitled)) && !series.has(&ep(1, AudioTag::Subtitled)) && !series.has(&ep(3, AudioTag::Dubbed)));
+    }
 }

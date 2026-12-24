@@ -5,6 +5,7 @@ use gpui::{Div, ElementId, Hsla, Pixels, Stateful, Svg, div, prelude::*};
 use crate::ui::icons::IconName;
 use crate::ui::theme::DisplayMetrics;
 
+pub mod audio_tag_modal;
 pub mod close_modal;
 pub mod copies_modal;
 pub mod subtitles_modal;

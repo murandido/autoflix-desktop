@@ -248,6 +248,7 @@ pub enum ActiveModal {
     /// Smaller copies of a title already in the library, and the server it is on.
     Copies { item_id: String, title: String, origin: Option<String> },
     Subtitles { item_id: String, title: String, origin: Option<String> },
+    AudioTag { item_id: String, title: String, origin: Option<String> },
     /// Closing now would throw away a conversion this computer is making.
     CloseWhileConverting,
 }
@@ -457,6 +458,8 @@ pub struct CrustyFinState {
 
     // Overlay / Modal / Player / Toast state
     pub active_modal: Option<ActiveModal>,
+    /// Item id of the title the import page should open for, to add another file to it.
+    pub version_of: Option<String>,
     pub context_menu: Option<ContextMenuState>,
     pub text_input_menu: Option<TextInputMenuRequest>,
     pub active_inbuilt_player: Option<Entity<InbuiltPlayerView>>,
@@ -634,6 +637,7 @@ impl CrustyFinState {
             music_volume: 85.0,
             music_muted: false,
             active_modal: initial_modal,
+            version_of: None,
             context_menu: None,
             text_input_menu: None,
             active_inbuilt_player: None,
@@ -2682,6 +2686,34 @@ impl CrustyFinState {
                     s.set_catalog_genre(which, genre, cx);
                 }
             });
+        })
+        .detach();
+    }
+
+    /// Follows a title whose files got other names: to the server it is now another item.
+    pub fn item_was_renamed(&mut self, server: Option<&str>, old: &str, now: Option<String>, cx: &mut Context<Self>) {
+        let known = now.is_some();
+        if let Some((new, open)) = now.filter(|n| n != old).zip(self.selected_media_for_details.as_mut()) {
+            let mut mine = false;
+            for o in open.merged_origins.iter_mut().filter(|o| o.item_id == old && server.is_none_or(|s| s == o.server_id)) {
+                o.item_id = new.clone();
+                mine = true;
+            }
+            if open.id == old {
+                open.id = new;
+                mine = true;
+            }
+            if mine {
+                self.selected_source = None;
+            }
+        }
+        if known {
+            self.reload_active_item_after_edit(cx);
+            return;
+        }
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor().timer(Duration::from_secs(20)).await;
+            let _ = this.update(cx, |s, cx| s.reload_active_item_after_edit(cx));
         })
         .detach();
     }

@@ -245,7 +245,7 @@ impl SubtitlesModal {
 }
 
 /// The names that tell files apart anywhere among `shelves`; nothing when no title has several.
-fn editions(shelves: &[Shelf]) -> Vec<Option<String>> {
+pub(super) fn editions(shelves: &[Shelf]) -> Vec<Option<String>> {
     let mut all = Vec::new();
     for f in shelves.iter().filter(|s| s.files.len() > 1).flat_map(|s| &s.files) {
         if !all.contains(&f.edition) {

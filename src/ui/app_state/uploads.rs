@@ -45,6 +45,8 @@ pub enum SendState {
     Sending(u64),
     Held(&'static str),
     InLine,
+    /// All of it went; the server's list may not have caught up.
+    Sent,
 }
 
 impl CrustyFinState {
@@ -98,7 +100,10 @@ impl CrustyFinState {
 
     /// `None` when `job` doesn't come from this computer.
     pub fn sending_here(&self, job: &str) -> Option<SendState> {
-        let w = self.uploads.list.as_ref()?.iter().find(|w| w.upload.job == job)?;
+        let Some(w) = self.uploads.list.iter().flatten().find(|w| w.upload.job == job) else {
+            let sent = self.uploads.originals.as_ref()?.lock().unwrap_or_else(|e| e.into_inner());
+            return sent.iter().any(|u| u.job == job).then_some(SendState::Sent);
+        };
         Some(match (&self.uploads.running, &w.held) {
             (Some(r), _) if r.sending.job == job => SendState::Sending(r.shown),
             (_, Some((why, _))) => SendState::Held(why),

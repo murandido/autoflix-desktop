@@ -34,6 +34,7 @@ use crate::ui::key_nav;
 use crate::ui::modals::{
     close_modal::CloseModal,
     copies_modal::CopiesModal,
+    audio_tag_modal::AudioTagModal,
     subtitles_modal::SubtitlesModal,
     dashboard_modal::ServerDashboardModal,
     edit_images_modal::EditImagesModal,
@@ -69,6 +70,7 @@ enum MountedModal {
     Close(Entity<CloseModal>),
     Copies(Entity<CopiesModal>),
     Subtitles(Entity<SubtitlesModal>),
+    AudioTag(Entity<AudioTagModal>),
 }
 
 /// Which page is showing: a view, and what is open in it.
@@ -211,6 +213,11 @@ impl CrustyFinApp {
             if importing != this.import_page.is_some() {
                 let st = this.state.clone();
                 this.import_page = importing.then(|| cx.new(|cx| ImportPage::new(st, cx)));
+            }
+            if let Some(page) = this.import_page.clone()
+                && let Some(item) = this.state.update(cx, |s, _| s.version_of.take())
+            {
+                page.update(cx, |p, cx| p.add_version_of(item, cx));
             }
             cx.notify();
         });
@@ -468,6 +475,9 @@ impl CrustyFinApp {
                 ActiveModal::Subtitles { item_id, title, origin } => {
                     MountedModal::Subtitles(cx.new(|cx| SubtitlesModal::new(st, item_id, title, origin, cx)))
                 }
+                ActiveModal::AudioTag { item_id, title, origin } => {
+                    MountedModal::AudioTag(cx.new(|cx| AudioTagModal::new(st, item_id, title, origin, cx)))
+                }
                 ActiveModal::CloseWhileConverting => MountedModal::Close(cx.new(|_| CloseModal::new(st))),
             }
         });
@@ -645,6 +655,7 @@ impl CrustyFinApp {
                 | Some(MountedModal::Close(_))
                 | Some(MountedModal::Copies(_))
                 | Some(MountedModal::Subtitles(_))
+                | Some(MountedModal::AudioTag(_))
                 | None => false,
             };
             if backed_out {
@@ -677,6 +688,7 @@ impl CrustyFinApp {
             | ActiveModal::CloseWhileConverting
             | ActiveModal::Copies { .. }
             | ActiveModal::Subtitles { .. }
+            | ActiveModal::AudioTag { .. }
             | ActiveModal::MediaInfo(..) => {
                 s.active_modal = None;
                 cx.notify();
@@ -1556,6 +1568,7 @@ impl Render for CrustyFinApp {
                     MountedModal::Close(m) => m.clone().into_any_element(),
                     MountedModal::Copies(m) => m.clone().into_any_element(),
                     MountedModal::Subtitles(m) => m.clone().into_any_element(),
+                    MountedModal::AudioTag(m) => m.clone().into_any_element(),
                 })
                 // The search shows what is chosen itself.
                 .when(!matches!(mounted, MountedModal::QuickSearch(_)), |root| {

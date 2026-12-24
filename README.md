@@ -23,6 +23,7 @@ ser usado do sofá com um teclado sem fio.
   um episódio ou uma série inteira. Aceita `.srt`, `.ass`, `.ssa` e `.vtt`.
 - **Dublado, legendado ou dual áudio**: a etiqueta é sugerida pelo arquivo ao importar, e arquivos separados
   viram versões do mesmo título. A legenda liga sozinha só quando o áudio está em outro idioma.
+  Pelo menu do título dá para adicionar outra versão ou trocar a etiqueta depois.
 - **Player próprio** (libmpv), com troca de qualidade sem perder o ponto, pular abertura, próximo episódio, picture-in-picture, legendas
   ajustáveis e retomada de onde parou. Também abre em players externos: MPV, VLC, Celluloid e outros.
 - **Vários servidores** juntos em uma biblioteca só, música, TV ao vivo e pessoas do elenco.
