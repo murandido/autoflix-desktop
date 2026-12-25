@@ -1351,6 +1351,9 @@ impl Render for ImportPage {
             .pb(px(metrics.d(60.)))
             .px(px(metrics.d(56.)))
             .child(printed_title(tr("Import"), metrics.d(78.)).mb(px(metrics.d(40.))))
+            .when_some(self.app_state.read(cx).backup_warning(), |page, text| {
+                page.child(notice(format!("{text}. {}", CrustyFinState::backup_advice()), &metrics))
+            })
             .child(
                 div()
                     .flex()

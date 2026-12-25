@@ -1041,4 +1041,6 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("a file with no tag", "un fichier sans étiquette"),
     ("Another version of {}", "Autre version de {}"),
     ("Already there: {}", "Déjà présent : {}"),
+    ("The server's last backup was {} days ago", "La dernière sauvegarde du serveur date de {} jours"),
+    ("It should make one every day. If the server is lost, users, progress and favorites since then go with it.", "Il devrait en faire une par jour. Si le serveur est perdu, les changements depuis lors (utilisateurs, progression, favoris) le seront aussi."),
 ];

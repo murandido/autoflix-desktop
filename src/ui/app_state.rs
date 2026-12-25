@@ -34,6 +34,7 @@ use crate::ui::widgets::text_input::TextInputMenuRequest;
 
 mod federation;
 mod imports;
+pub mod backup;
 pub mod pc_convert;
 pub mod uploads;
 pub use federation::{FederatedEndpointState, PoolView};
@@ -399,6 +400,7 @@ pub struct CrustyFinState {
     /// The `content_generation` whose imports are being followed.
     following_imports: Option<u64>,
     pc_convert: pc_convert::PcConvert,
+    backup: backup::BackupWatch,
     uploads: uploads::Uploads,
     pub is_loading_content: bool,
     /// The film on Home's label once a cover in "Continue Watching" was chosen.
@@ -589,6 +591,7 @@ impl CrustyFinState {
             content_generation: 0,
             following_imports: None,
             pc_convert: Default::default(),
+            backup: Default::default(),
             uploads: Default::default(),
             is_loading_content: false,
             home_label: None,
@@ -689,6 +692,7 @@ impl CrustyFinState {
                 let ticked = this.update(cx, |state, cx| {
                     state.tick_connectivity_monitor(cx);
                     state.tick_pc_convert(cx);
+                    state.tick_backup(cx);
                     state.tick_uploads(cx);
                 });
                 if ticked.is_err() {

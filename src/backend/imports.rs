@@ -232,6 +232,14 @@ impl ImportJob {
     }
 }
 
+/// When the server last kept a copy of its own data.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct LastBackup {
+    pub days: u64,
+    /// Too long ago for one made every day.
+    pub late: bool,
+}
+
 #[derive(Deserialize)]
 struct Started {
     id: String,
@@ -278,6 +286,15 @@ impl ImportClient {
             .json()
             .await
             .context(tr("The import service sent an unexpected answer"))
+    }
+
+    /// `None` from a server that makes no backups, or is too old to say.
+    pub async fn last_backup(&self) -> Result<Option<LastBackup>> {
+        let resp = self.request(Method::GET, "backup").send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(accepted(resp).await?.json().await?)
     }
 
     /// Starts a download; the import it becomes.
