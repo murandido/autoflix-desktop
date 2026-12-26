@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::jellyfin::JellyfinService;
 use crate::backend::normalizer::normalize_server_url;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 
 /// What sets a file apart from others of the same title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -98,6 +98,25 @@ impl ImportStatus {
     }
 }
 
+/// A file in the library that has yet to get to the server's Google Drive.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct DriveUpload {
+    /// From 0 to 1; nothing while it waits its turn.
+    pub progress: Option<f32>,
+    /// It has been trying for too long.
+    pub stuck: bool,
+}
+
+impl DriveUpload {
+    pub fn label(&self) -> String {
+        match (self.stuck, self.progress) {
+            (true, _) => tr("can't reach the Drive").to_string(),
+            (_, Some(p)) => trf("sending to the Drive, {}%", &[&(p * 100.0).floor()]),
+            _ => tr("in line for the Drive").to_string(),
+        }
+    }
+}
+
 /// A smaller version the server can make once the original has arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VersionKind {
@@ -152,6 +171,8 @@ pub struct ImportVersion {
     /// No computer may take it, only the server.
     #[serde(default)]
     pub server_only: bool,
+    #[serde(default)]
+    pub drive: Option<DriveUpload>,
 }
 
 /// What a link's smaller versions would take, before importing it.
@@ -204,12 +225,19 @@ pub struct ImportJob {
     /// Set for a file sent from a computer.
     #[serde(default)]
     upload: Option<String>,
+    #[serde(default)]
+    pub drive: Option<DriveUpload>,
 }
 
 impl ImportJob {
     /// The original is in and so is every version asked for.
     pub fn is_settled(&self) -> bool {
         self.status.is_finished() && self.versions.iter().all(|v| v.status.is_finished())
+    }
+
+    /// Whether the only copy of any of it is still the server's own.
+    pub fn is_going_to_drive(&self) -> bool {
+        self.drive.is_some() || self.versions.iter().any(|v| v.drive.is_some())
     }
 
     /// Whether only smaller versions were asked for, of a title that was already there.
@@ -295,6 +323,19 @@ impl ImportClient {
             return Ok(None);
         }
         Ok(accepted(resp).await?.json().await?)
+    }
+
+    /// Titles that have been trying to get to the server's Drive for too long.
+    pub async fn stuck_uploads(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Drive {
+            stuck: Vec<String>,
+        }
+        let resp = self.request(Method::GET, "drive").send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        Ok(accepted(resp).await?.json::<Drive>().await?.stuck)
     }
 
     /// Starts a download; the import it becomes.
@@ -492,6 +533,23 @@ mod tests {
         assert_eq!((jobs[0].status, jobs[0].progress()), (ImportStatus::WaitingSpace, Some(0.25)));
         assert_eq!((jobs[1].status, jobs[1].progress()), (ImportStatus::Unknown, None));
         assert_eq!(jobs[1].media.label(), "M (2008)");
+    }
+
+    #[test]
+    fn a_file_still_going_to_the_drive_is_not_over() {
+        let job = |drive: &str, copy: &str| -> ImportJob {
+            serde_json::from_str(&format!(
+                r#"{{"id":"a","media":{{"type":"movie","title":"M","year":2008}},"status":"done","downloaded":5,"total":5,"error":null{drive},
+                    "versions":[{{"kind":"720p","status":"done","progress":1.0,"estimate":null,"size":1,"note":null{copy}}}]}}"#,
+            ))
+            .unwrap()
+        };
+        assert!(!job("", "").is_going_to_drive());
+        let copy = job("", r#","drive":{"progress":null,"stuck":false}"#);
+        assert!(copy.is_going_to_drive() && copy.is_settled());
+        let original = job(r#","drive":{"progress":0.456,"stuck":false}"#, "").drive.unwrap();
+        assert!(original.label().contains("45%"));
+        assert!(!DriveUpload { stuck: true, ..original }.label().contains('%'));
     }
 
     /// Runs against a live server: `AUTOFLIX_URL`, `AUTOFLIX_TOKEN` and `AUTOFLIX_LINK`.

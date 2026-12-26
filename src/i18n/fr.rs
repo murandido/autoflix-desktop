@@ -1043,4 +1043,9 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("Already there: {}", "Déjà présent : {}"),
     ("The server's last backup was {} days ago", "La dernière sauvegarde du serveur date de {} jours"),
     ("It should make one every day. If the server is lost, users, progress and favorites since then go with it.", "Il devrait en faire une par jour. Si le serveur est perdu, les changements depuis lors (utilisateurs, progression, favoris) le seront aussi."),
+    ("Can't reach Google Drive for over 2 hours: {}", "N’arrive pas jusqu’à Google Drive depuis plus de 2 heures : {}"),
+    ("It still plays, but the only copy is on the server. Leave it there and look at the connection with Google Drive.", "La lecture fonctionne, mais la seule copie est sur le serveur. N’y supprimez rien et vérifiez la connexion à Google Drive."),
+    ("can't reach the Drive", "n’atteint pas le Drive"),
+    ("sending to the Drive, {}%", "envoi vers le Drive, {} %"),
+    ("in line for the Drive", "en file pour le Drive"),
 ];

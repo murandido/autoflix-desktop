@@ -710,7 +710,7 @@ impl ImportPage {
         if let Some(client) = self.client(cx) {
             self.app_state.update(cx, |st, cx| st.follow_imports(client, &jobs, cx));
         }
-        self.running = jobs.iter().any(|j| !j.is_settled());
+        self.running = jobs.iter().any(|j| !j.is_settled() || j.is_going_to_drive());
         self.jobs = jobs;
     }
 
@@ -1105,6 +1105,7 @@ impl ImportPage {
                 None if v.on_pc => trf("converting on another computer, {}%", &[&percent]),
                 None => trf("converting, {}%", &[&percent]),
             },
+            VersionStatus::Done if let Some(up) = &v.drive => trf("ready, {}", &[&up.label()]),
             VersionStatus::Done => v.size.map_or_else(|| tr("ready").to_string(), |n| trf("ready, {}", &[&size(n)])),
             VersionStatus::Skipped => tr("not made").to_string(),
             VersionStatus::Failed => tr("failed").to_string(),
@@ -1115,7 +1116,7 @@ impl ImportPage {
             Some(note) => format!("{state}: {note}"),
             None => state,
         };
-        let failed = v.status == VersionStatus::Failed;
+        let failed = v.status == VersionStatus::Failed || v.drive.is_some_and(|d| d.stuck);
         let filled = if v.status == VersionStatus::Converting { progress.clamp(0.0, 1.0) } else { 0.0 };
         div()
             .mt(px(metrics.d(8.)))
@@ -1187,6 +1188,7 @@ impl ImportPage {
                 &[&label, &(p * 100.0).floor(), &size(job.total.unwrap_or_default())],
             ),
             (true, None) => format!("{label}: {}", size(job.downloaded)),
+            _ if let Some(up) = &job.drive => format!("{label}, {}", up.label()),
             _ if job.status == ImportStatus::Done => format!("{label}, {}", size(job.downloaded)),
             _ if let Some(SendState::Held(why)) = &here => format!("{label}: {why}"),
             _ => match &job.error {
@@ -1199,7 +1201,7 @@ impl ImportPage {
             ImportStatus::Processing => 1.0,
             _ => 0.0,
         };
-        let failed = job.status == ImportStatus::Failed;
+        let failed = job.status == ImportStatus::Failed || job.drive.is_some_and(|d| d.stuck);
         let removable = job.status != ImportStatus::Processing;
         let (w, h) = (metrics.d(640.), metrics.d(118.));
         let text_w = w - if removable { metrics.d(84.) } else { 0.0 };
@@ -1302,7 +1304,7 @@ impl ImportPage {
         };
         let quiet = self.jobs.is_empty() && self.list_error.is_none();
         let (finished, running): (Vec<_>, Vec<_>) =
-            self.jobs.iter().partition(|j| j.is_settled());
+            self.jobs.iter().partition(|j| j.is_settled() && !j.is_going_to_drive());
         let mut list = div()
             .w(px(metrics.d(640.)))
             .flex_shrink_0()
@@ -1351,9 +1353,7 @@ impl Render for ImportPage {
             .pb(px(metrics.d(60.)))
             .px(px(metrics.d(56.)))
             .child(printed_title(tr("Import"), metrics.d(78.)).mb(px(metrics.d(40.))))
-            .when_some(self.app_state.read(cx).backup_warning(), |page, text| {
-                page.child(notice(format!("{text}. {}", CrustyFinState::backup_advice()), &metrics))
-            })
+            .children(self.app_state.read(cx).server_warnings().into_iter().map(|(text, advice)| notice(format!("{text}. {advice}"), &metrics)))
             .child(
                 div()
                     .flex()
