@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::jellyfin::JellyfinService;
 use crate::backend::normalizer::normalize_server_url;
+use crate::backend::titles::TitleIds;
 use crate::i18n::{tr, trf};
 
 /// What sets a file apart from others of the same title.
@@ -339,14 +340,14 @@ impl ImportClient {
     }
 
     /// Starts a download; the import it becomes.
-    pub async fn add(&self, url: &str, media: &ImportMedia, versions: &[VersionKind], prefer_pc: bool) -> Result<String> {
-        let body = serde_json::json!({ "url": url, "media": media, "versions": versions, "prefer_pc": prefer_pc });
+    pub async fn add(&self, url: &str, media: &ImportMedia, ids: Option<&TitleIds>, versions: &[VersionKind], prefer_pc: bool) -> Result<String> {
+        let body = serde_json::json!({ "url": url, "media": media, "ids": ids, "versions": versions, "prefer_pc": prefer_pc });
         Ok(accepted(self.request(Method::POST, "imports").json(&body).send().await?).await?.json::<Started>().await?.id)
     }
 
     /// Announces a file this computer will send; the import it becomes.
-    pub async fn start_upload(&self, name: &str, size: u64, media: &ImportMedia, versions: &[VersionKind], prefer_pc: bool) -> Result<String> {
-        let body = serde_json::json!({ "name": name, "size": size, "media": media, "versions": versions, "prefer_pc": prefer_pc });
+    pub async fn start_upload(&self, name: &str, size: u64, media: &ImportMedia, ids: Option<&TitleIds>, versions: &[VersionKind], prefer_pc: bool) -> Result<String> {
+        let body = serde_json::json!({ "name": name, "size": size, "media": media, "ids": ids, "versions": versions, "prefer_pc": prefer_pc });
         let resp = self.request(Method::POST, "uploads").json(&body).send().await?;
         if resp.status() == StatusCode::NOT_FOUND {
             bail!(tr("This server can't take files from the computer yet"));
@@ -559,10 +560,10 @@ mod tests {
         let var = |k: &str| std::env::var(k).unwrap();
         let client = ImportClient::new(&var("AUTOFLIX_URL"), &var("AUTOFLIX_TOKEN"));
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None, audio: None }, &[], false).await;
+            let refused = client.add("magnet:?xt=urn:btih:a", &ImportMedia::Movie { title: "x".into(), year: None, audio: None }, None, &[], false).await;
             assert!(refused.unwrap_err().to_string().contains("torrent"));
             let title = format!("Import test {}", std::process::id());
-            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None, audio: None }, &[], false).await.unwrap();
+            client.add(&var("AUTOFLIX_LINK"), &ImportMedia::Movie { title: title.clone(), year: None, audio: None }, None, &[], false).await.unwrap();
             for _ in 0..60 {
                 let jobs = client.list().await.unwrap();
                 let job = jobs.iter().find(|j| j.media.label() == title).unwrap();
