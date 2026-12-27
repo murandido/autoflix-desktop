@@ -75,13 +75,23 @@ fn read(json: &[u8]) -> Option<Heard> {
     Some(heard)
 }
 
+/// Said next to "dual" or "dub", these tell that it is for someone else.
+const OTHERS: [&str; 24] = [
+    "hindi", "hin", "tamil", "telugu", "urdu", "bengali", "turko", "turkish", "tur", "latino", "castellano", "spanish", "spa", "italian",
+    "ita", "french", "vff", "german", "russian", "rus", "ukr", "polish", "korean", "chinese",
+];
+const PORTUGUESE: [&str; 6] = ["portugues", "português", "portuguese", "por", "ptbr", "pt"];
+
 /// What the file's name says of itself, past the title: a film can be called "Dual".
 pub fn named(name: &str) -> Option<AudioTag> {
     let title = guess_from_name(name).map_or(0, |g| words(&g.title).count());
+    let says = |any: &[&str]| words(name).skip(title).any(|w| any.contains(&w.as_str()));
+    let foreign = says(&OTHERS) && !says(&PORTUGUESE);
     words(name).skip(title).find_map(|w| match w.as_str() {
-        "dublado" | "dublada" | "dub" | "dubbed" => Some(AudioTag::Dubbed),
+        "dublado" | "dublada" => Some(AudioTag::Dubbed),
         "legendado" | "legendada" | "leg" | "subbed" => Some(AudioTag::Subtitled),
-        "dual" => Some(AudioTag::Dual),
+        "dub" | "dubbed" if !foreign => Some(AudioTag::Dubbed),
+        "dual" if !foreign => Some(AudioTag::Dual),
         _ => None,
     })
 }
@@ -116,6 +126,10 @@ mod tests {
         assert_eq!(named("Filme.2010.1080p.WEB-DL.DUAL.5.1.mkv"), Some(AudioTag::Dual));
         assert_eq!(named("Dual.2022.1080p.mkv"), None);
         assert_eq!(named("Legends.of.the.Fall.1994.mkv"), None);
+        assert_eq!(named("Interstellar (2014) IMAX 720p [Hindi ORG + English] Dual Audio.mkv"), None);
+        assert_eq!(named("Dune Part Two 2024 720p BluRay x264 DuaL-TURKO.mkv"), None);
+        assert_eq!(named("Tropa de Elite 2007 DVDrip Dual Spa-Por.mkv"), Some(AudioTag::Dual));
+        assert_eq!(named("Interestelar (2014) 1080p Dual Audio pt-BR.mkv"), Some(AudioTag::Dual));
     }
 
     #[test]
