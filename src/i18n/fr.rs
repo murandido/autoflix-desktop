@@ -1100,4 +1100,27 @@ pub static STRINGS: &[(&str, &str)] = &[
     ("There is no video in this download", "Il n’y a pas de vidéo dans ce téléchargement"),
     ("This server doesn't download torrents", "Ce serveur ne télécharge pas de torrents"),
     ("Download", "Téléchargement"),
+    (
+        "This server can't look for subtitles yet",
+        "Ce serveur ne cherche pas encore de sous-titres",
+    ),
+    ("looking for a subtitle", "recherche de sous-titres"),
+    (
+        "subtitle later",
+        "sous-titres plus tard",
+    ),
+    ("subtitle added", "sous-titres ajoutés"),
+    ("no subtitle", "sans sous-titres"),
+    (
+        "Looking for subtitles in Portuguese…",
+        "Recherche de sous-titres en portugais…",
+    ),
+    (
+        "No subtitle in Portuguese found for this video.",
+        "Aucun sous-titre en portugais trouvé pour cette vidéo.",
+    ),
+    ("made for this file", "faits pour ce fichier"),
+    ("{} downloads", "{} téléchargements"),
+    ("Use", "Utiliser"),
+    ("Search online", "Chercher en ligne"),
 ];

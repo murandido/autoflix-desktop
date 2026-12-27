@@ -9,7 +9,7 @@ use gpui::{Context, Entity, ExternalPaths, IntoElement, PathPromptOptions, Windo
 use super::px;
 use crate::backend::imports::ImportClient;
 use crate::backend::jellyfin::user_facing_error;
-use crate::backend::subtitles::{Edition, Shelf, SubtitleFile, subtitles_in};
+use crate::backend::subtitles::{Edition, Offer, Shelf, SubtitleFile, subtitles_in};
 use crate::i18n::{tr, trf};
 use crate::ui::app_state::CrustyFinState;
 use crate::ui::icons::IconName;
@@ -26,6 +26,9 @@ pub struct SubtitlesModal {
     /// Which of a title's files they are for, when there are several.
     edition: Option<String>,
     picked: Vec<SubtitleFile>,
+    /// What the sites have for the file at this path, once asked.
+    offers: Option<(String, Vec<Offer>)>,
+    searching: bool,
     busy: bool,
     error: Option<String>,
 }
@@ -48,6 +51,8 @@ impl SubtitlesModal {
             shelves: None,
             edition: None,
             picked: Vec::new(),
+            offers: None,
+            searching: false,
             busy: false,
             error: None,
         };
@@ -197,6 +202,155 @@ impl SubtitlesModal {
         .detach();
     }
 
+    /// The one video a search is for; a whole season has to be searched episode by episode.
+    fn searched(&self) -> Option<&Edition> {
+        let [shelf] = self.shelves.as_deref()? else {
+            return None;
+        };
+        shelf.file(&self.edition)
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self
+            .client
+            .clone()
+            .filter(|_| !self.busy && !self.searching)
+        else {
+            return;
+        };
+        let Some(file) = self.searched().map(|f| f.path.clone()) else {
+            return;
+        };
+        self.searching = true;
+        self.offers = None;
+        self.error = None;
+        cx.notify();
+        let item = self.item_id.clone();
+        cx.spawn(async move |this, cx| {
+            let asked = file.clone();
+            let res =
+                crate::tokio_rt::run_tokio(
+                    async move { client.find_subtitles(&item, &asked).await },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.searching = false;
+                match res {
+                    Ok(found) => this.offers = Some((file, found)),
+                    Err(e) => this.error = Some(user_facing_error(&e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn accept(&mut self, file: String, id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let item = self.item_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res =
+                crate::tokio_rt::run_tokio(
+                    async move { client.take_subtitle(&item, &file, &id).await },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.changed(cx);
+                        let text =
+                            tr("Subtitle added. It shows up in the player in a few seconds.");
+                        this.app_state
+                            .update(cx, |s, cx| s.show_toast(text, false, cx));
+                        this.close(cx);
+                    }
+                    Err(e) => this.error = Some(user_facing_error(&e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What the sites have, each with a button to use it.
+    fn render_offers(
+        &self,
+        metrics: &DisplayMetrics,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let quiet = |text: &'static str| {
+            div()
+                .mb(px(12.))
+                .text_size(px(ft(15.)))
+                .text_color(colors::text_secondary())
+                .child(text)
+                .into_any_element()
+        };
+        if self.searching {
+            return Some(quiet(tr("Looking for subtitles in Portuguese…")));
+        }
+        let (file, offers) = self.offers.as_ref()?;
+        // Another file of the title was chosen since.
+        if self.searched().is_none_or(|f| f.path != *file) {
+            return None;
+        }
+        if offers.is_empty() {
+            return Some(quiet(tr("No subtitle in Portuguese found for this video.")));
+        }
+        let rows = offers.iter().map(|o| {
+            let mut about = vec![o.source.clone()];
+            about.extend(o.exact.then(|| tr("made for this file").to_string()));
+            about.extend(o.sdh.then(|| tr("for the deaf").to_string()));
+            about.extend(o.downloads.map(|n| trf("{} downloads", &[&n])));
+            let (this, file, id) = (cx.entity(), file.clone(), o.id.clone());
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .py(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_size(px(ft(15.)))
+                                .truncate()
+                                .child(o.release.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(ft(13.)))
+                                .text_color(colors::text_secondary())
+                                .child(about.join(", ")),
+                        ),
+                )
+                .child(chip(
+                    format!("subtitle-use-{}", o.id),
+                    false,
+                    None,
+                    tr("Use"),
+                    metrics,
+                    move |cx| this.update(cx, |m, cx| m.accept(file.clone(), id.clone(), cx)),
+                ))
+        });
+        let list = div()
+            .id("subtitle-offers")
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .pr(px(8.))
+            .mb(px(12.))
+            .children(rows);
+        Some(list.into_any_element())
+    }
+
     /// Reads the title again once Jellyfin has looked at its folder.
     fn changed(&self, cx: &mut Context<Self>) {
         let state = self.app_state.downgrade();
@@ -277,6 +431,9 @@ impl Render for SubtitlesModal {
             .collect();
         let several = self.shelves.as_ref().is_some_and(|s| s.len() > 1);
         let kept = self.render_kept(&metrics, cx);
+        let offers = self.render_offers(&metrics, cx);
+        let can_search = self.searched().is_some() && !self.searching && !self.busy;
+        let search = cx.entity();
         let on_pick = {
             let this = cx.entity();
             Rc::new(move |pick: crate::ui::widgets::subtitle_picks::Pick, cx: &mut gpui::App| {
@@ -306,7 +463,7 @@ impl Render for SubtitlesModal {
         super::modal_backdrop("subtitles-backdrop").on_drop(drop_anywhere).items_center().p(px(24.)).child(
             div()
                 .id("subtitles-panel")
-                .w(px(640.))
+                .w(px(740.))
                 .max_w_full()
                 .p(px(28.))
                 .rounded(radii::modal())
@@ -340,6 +497,7 @@ impl Render for SubtitlesModal {
                     d.child(div().mb(px(18.)).flex().flex_wrap().gap(px(8.)).children(choices))
                 })
                 .children(kept)
+                .children(offers)
                 .children(picks)
                 .when_some(self.error.clone(), |d, e| {
                     d.child(
@@ -355,11 +513,23 @@ impl Render for SubtitlesModal {
                     div()
                         .mt(px(22.))
                         .flex()
+                        .flex_wrap()
                         .gap(px(12.))
                         .when(ready, |d| {
                             d.child(button("subtitles-add", None, tr("Add"), On::Page, true, &metrics, move |_, _, cx| {
                                 add.update(cx, |m, cx| m.submit(cx))
                             }))
+                        })
+                        .when(can_search, |d| {
+                            d.child(button(
+                                "subtitles-search",
+                                Some(IconName::Search),
+                                tr("Search online"),
+                                On::Page,
+                                false,
+                                &metrics,
+                                move |_, _, cx| search.update(cx, |m, cx| m.search(cx)),
+                            ))
                         })
                         .when(self.shelves.is_some(), |d| {
                             d.child(button(

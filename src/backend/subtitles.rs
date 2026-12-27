@@ -160,6 +160,18 @@ pub struct Kept {
     pub sdh: bool,
 }
 
+/// A subtitle one of the sites the server asks could give.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Offer {
+    pub id: String,
+    pub source: String,
+    pub release: String,
+    pub downloads: Option<u64>,
+    /// Made for this very file.
+    pub exact: bool,
+    pub sdh: bool,
+}
+
 impl Kept {
     pub fn is_like(&self, s: &SubtitleFile) -> bool {
         self.language.as_ref().is_some_and(|l| l.eq_ignore_ascii_case(&s.language)) && (self.forced, self.sdh) == (s.forced, s.sdh)
@@ -209,6 +221,32 @@ impl ImportClient {
     pub async fn remove_subtitle(&self, item: &str, file: &str, name: &str) -> Result<()> {
         let req = self.request(Method::DELETE, "library/subtitles").query(&[("item", item), ("file", file), ("name", name)]);
         accepted(req.send().await?).await?;
+        Ok(())
+    }
+
+    /// What the subtitle sites have for `file`, the likeliest first.
+    pub async fn find_subtitles(&self, item: &str, file: &str) -> Result<Vec<Offer>> {
+        let req = self
+            .request(Method::GET, "library/subtitles/found")
+            .query(&[("item", item), ("file", file)]);
+        let resp = req.timeout(Duration::from_secs(60)).send().await?;
+        // The title was just listed, so it is the address that an older server doesn't know.
+        if resp.status() == StatusCode::NOT_FOUND {
+            bail!(tr("This server can't look for subtitles yet"));
+        }
+        Ok(accepted(resp).await?.json().await?)
+    }
+
+    pub async fn take_subtitle(&self, item: &str, file: &str, id: &str) -> Result<()> {
+        let req = self
+            .request(Method::POST, "library/subtitles/found")
+            .query(&[("item", item), ("file", file)]);
+        let resp = req
+            .timeout(Duration::from_secs(150))
+            .json(&serde_json::json!({ "id": id }))
+            .send()
+            .await?;
+        accepted(resp).await?;
         Ok(())
     }
 

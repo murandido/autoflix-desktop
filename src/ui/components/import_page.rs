@@ -1339,7 +1339,14 @@ impl ImportPage {
             (true, None) => format!("{label}: {}", size(job.downloaded)),
             _ if let (Some(e), true) = (&job.error, job.torrent.is_some() && job.status == ImportStatus::Downloading) => format!("{label}: {e}"),
             _ if let Some(up) = &job.drive => format!("{label}, {}", up.label()),
-            _ if job.status == ImportStatus::Done => format!("{label}, {}", size(job.downloaded)),
+            _ if job.status == ImportStatus::Done => {
+                let subtitle = job
+                    .lookup
+                    .and_then(|l| l.label())
+                    .map(|l| format!(", {l}"))
+                    .unwrap_or_default();
+                format!("{label}, {}{subtitle}", size(job.downloaded))
+            }
             _ if let Some(SendState::Held(why)) = &here => format!("{label}: {why}"),
             _ => match &job.error {
                 Some(e) => format!("{label}: {e}"),

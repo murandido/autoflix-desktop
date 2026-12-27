@@ -217,6 +217,9 @@ pub struct VersionEstimate {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImportJob {
+    /// How the server's own search for a subtitle went, when it made one.
+    #[serde(default)]
+    pub lookup: Option<Lookup>,
     pub id: String,
     pub media: ImportMedia,
     pub status: ImportStatus,
@@ -239,6 +242,30 @@ pub struct ImportJob {
     pub torrent: Option<Swarm>,
     #[serde(default)]
     pub drive: Option<DriveUpload>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lookup {
+    Waiting,
+    Limited,
+    Added,
+    Missing,
+    /// The video already has them, or a newer server says something else.
+    #[serde(other)]
+    Unneeded,
+}
+
+impl Lookup {
+    pub fn label(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Waiting => tr("looking for a subtitle"),
+            Self::Limited => tr("subtitle later"),
+            Self::Added => tr("subtitle added"),
+            Self::Missing => tr("no subtitle"),
+            Self::Unneeded => return None,
+        })
+    }
 }
 
 impl ImportJob {
