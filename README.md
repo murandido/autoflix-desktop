@@ -20,6 +20,8 @@ ser usado do sofá com um teclado sem fio.
 - Tudo pelo teclado ([atalhos](docs/teclado.md)), em português, inglês ou francês.
 
 **Colocar na biblioteca** (precisa do [autoflix-server](https://github.com/murandido/autoflix-server))
+- Buscar opções de download do título, ou colar um link magnet, e escolher o que importar (se o
+  servidor tiver isso ligado).
 - Importar por link HTTP, ou arrastar do computador um vídeo ou a pasta de uma temporada. O envio
   continua de onde parou se a rede cair.
 - Achar o título no TMDB, com capa, ano e o que ainda falta de cada série.

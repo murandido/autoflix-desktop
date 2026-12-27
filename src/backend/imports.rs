@@ -118,6 +118,14 @@ impl DriveUpload {
     }
 }
 
+/// How the torrent an import comes from is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Swarm {
+    pub seeds: u32,
+    /// Bytes a second.
+    pub speed: u64,
+}
+
 /// A smaller version the server can make once the original has arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VersionKind {
@@ -226,6 +234,9 @@ pub struct ImportJob {
     /// Set for a file sent from a computer.
     #[serde(default)]
     upload: Option<String>,
+    /// Set for a video that comes from a torrent.
+    #[serde(default)]
+    pub torrent: Option<Swarm>,
     #[serde(default)]
     pub drive: Option<DriveUpload>,
 }
@@ -243,7 +254,7 @@ impl ImportJob {
 
     /// Whether only smaller versions were asked for, of a title that was already there.
     pub fn was_in_library(&self) -> bool {
-        self.url.is_none() && self.upload.is_none()
+        self.url.is_none() && self.upload.is_none() && self.torrent.is_none()
     }
 
     /// Whether `v` waits for a computer to make it.

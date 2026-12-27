@@ -13,9 +13,9 @@ use crate::ui::widgets::button::{On, button, chip};
 /// How the files being imported count.
 #[derive(Default)]
 pub(super) struct Count {
-    how: Numbering,
+    pub(super) how: Numbering,
     /// The released season they are from, by its AniList id.
-    part: Option<u32>,
+    pub(super) part: Option<u32>,
     /// The user said so, rather than the file's name.
     by_hand: bool,
     /// The place of `part` is being corrected.
@@ -31,7 +31,7 @@ pub(super) struct Count {
 const LISTED: usize = 8;
 
 impl ImportPage {
-    fn series_details(&self) -> Option<&TitleDetails> {
+    pub(super) fn series_details(&self) -> Option<&TitleDetails> {
         let chosen = self.finder.chosen.as_ref().filter(|c| c.title.kind == TitleKind::Series)?;
         chosen.details.as_ref().filter(|_| self.is_episode)
     }

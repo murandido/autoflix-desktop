@@ -2,6 +2,7 @@
 
 mod numbering;
 mod titles;
+mod torrents;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use gpui::{
 };
 
 use crate::backend::imports::{
-    AudioTag, Estimate, ImportClient, ImportJob, ImportMedia, ImportStatus, ImportVersion, VersionKind,
+    AudioTag, Estimate, ImportClient, ImportJob, ImportMedia, ImportStatus, ImportVersion, NameGuess, VersionKind,
     VersionStatus, guess_from_link, guess_from_name,
 };
 use crate::backend::jellyfin::user_facing_error;
@@ -22,6 +23,7 @@ use crate::backend::languages::{canonical_code, own_language};
 use crate::backend::local_audio::{Reason, listen, suggest};
 use crate::backend::pc_convert::Phase;
 use crate::backend::titles::FileNumber;
+use crate::backend::torrents::{From, Support, is_torrent_file};
 use crate::backend::subtitles::{Shelf, SubtitleFile, beside, subtitles_in};
 use crate::backend::uploads::{Upload, local_video, videos_in};
 use crate::ui::app_state::CrustyFinState;
@@ -39,6 +41,7 @@ use crate::ui::widgets::switch::{card_detail, switch};
 use crate::ui::widgets::text_input::{TextInput, TextInputEvent};
 
 use titles::Finder;
+use torrents::Torrents;
 
 /// One of several episodes chosen at once.
 #[derive(Clone)]
@@ -46,6 +49,8 @@ struct Picked {
     path: PathBuf,
     /// As its name says, which may not be how the library counts.
     number: FileNumber,
+    /// Which file of the open torrent it is; nothing for one on this computer.
+    remote: Option<usize>,
 }
 
 /// A title already in the library that is getting another file.
@@ -88,6 +93,8 @@ impl Beside {
 enum Source {
     Link(String),
     File(PathBuf),
+    /// A video of the open torrent.
+    Torrent(String, usize),
 }
 
 fn file_name(path: &Path) -> String {
@@ -107,6 +114,7 @@ pub struct ImportPage {
     beside: Option<Beside>,
     looking: bool,
     finder: Finder,
+    torrents: Torrents,
     /// The numbers in the name of the file or link in the form.
     named: Option<FileNumber>,
     /// Its name calls it a special, numbered or not.
@@ -171,6 +179,9 @@ impl ImportPage {
             .collect();
         subs.push(cx.subscribe(&link, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Change(text) = ev {
+                if this.open_link_soon(text, cx) {
+                    return;
+                }
                 this.fill_from_link(text, cx);
                 this.suggest_audio(text, cx);
                 this.measure(cx);
@@ -180,6 +191,7 @@ impl ImportPage {
         for input in [&title, &year] {
             subs.push(cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Change(_)) {
+                    this.forget_hunt();
                     this.look_up_title(cx);
                 }
             }));
@@ -205,6 +217,7 @@ impl ImportPage {
             beside: None,
             looking: false,
             finder: Finder::default(),
+            torrents: Torrents::default(),
             named: None,
             named_special: false,
             start_season,
@@ -311,6 +324,8 @@ impl ImportPage {
     /// Back to importing a new title.
     fn leave_title(&mut self, cx: &mut Context<Self>) {
         self.beside = None;
+        self.close_torrent(cx);
+        self.forget_hunt();
         self.form_error = None;
         self.guessed_title.clear();
         self.forget_title();
@@ -337,14 +352,19 @@ impl ImportPage {
             }
             return;
         }
-        let current = self.title.read(cx).text().to_string();
-        if !current.is_empty() && current != self.guessed_title {
-            return;
-        }
         let guess = match local_video(link) {
             Some(file) => guess_from_name(&file_name(&file)),
             None => guess_from_link(link),
         };
+        self.fill_from_guess(guess, cx);
+    }
+
+    /// Fills in what a name says, unless the user wrote something else.
+    fn fill_from_guess(&mut self, guess: Option<NameGuess>, cx: &mut Context<Self>) {
+        let current = self.title.read(cx).text().to_string();
+        if !current.is_empty() && current != self.guessed_title {
+            return;
+        }
         let Some(guess) = guess else {
             return;
         };
@@ -378,7 +398,20 @@ impl ImportPage {
 
     fn take_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         cx.notify();
+        if let [one] = paths
+            && is_torrent_file(one)
+        {
+            if self.torrents.here == Some(Support::default()) {
+                self.form_error = Some(tr("This server doesn't download torrents").to_string());
+                return;
+            }
+            return self.open_torrent(From::File(one.clone()), one.file_stem().unwrap_or_default().to_string_lossy().into_owned(), cx);
+        }
         let files = videos_in(paths);
+        if !files.is_empty() {
+            self.close_torrent(cx);
+            self.forget_hunt();
+        }
         let found = files.iter().flat_map(|f| beside(f)).chain(subtitles_in(paths));
         let found: Vec<SubtitleFile> = found.collect();
         if !files.is_empty() {
@@ -417,7 +450,7 @@ impl ImportPage {
             let guess = guess_from_name(&file_name(path));
             match guess.as_ref().and_then(|g| g.episode) {
                 Some(number) if !self.picked.iter().any(|p| p.number == number) => {
-                    self.picked.push(Picked { path: path.clone(), number });
+                    self.picked.push(Picked { path: path.clone(), number, remote: None });
                     first = first.or(guess);
                 }
                 _ => left_out.push(file_name(path)),
@@ -529,7 +562,12 @@ impl ImportPage {
     fn collect(&self, cx: &Context<Self>) -> Result<Vec<(Source, ImportMedia)>, &'static str> {
         let text = |i: &Entity<TextInput>| i.read(cx).text().trim().to_string();
         let (link, title) = (text(&self.link), text(&self.title));
+        if let Some(why) = self.torrent_refusal() {
+            return Err(why);
+        }
+        let torrent = self.torrents.open.as_ref().and_then(|o| Some((o.id.clone()?, o.only().map(|v| v.file))));
         let source = match local_video(&link) {
+            _ if let Some((id, file)) = &torrent => Source::Torrent(id.clone(), file.unwrap_or_default()),
             Some(file) => Source::File(file),
             None if link.is_empty() && self.picked.is_empty() => return Err(tr("Paste a link or choose a file")),
             None if link.starts_with(['/', '~']) || link.starts_with("file:") => {
@@ -555,7 +593,11 @@ impl ImportPage {
             let each = |p: &Picked| {
                 let (season, episode) = self.placed(p.number)?;
                 let media = ImportMedia::Episode { title: title.clone(), year, season, episode, audio };
-                Some((Source::File(p.path.clone()), media))
+                let source = match (&torrent, p.remote) {
+                    (Some((id, _)), Some(file)) => Source::Torrent(id.clone(), file),
+                    _ => Source::File(p.path.clone()),
+                };
+                Some((source, media))
             };
             let all: Option<Vec<_>> = self.picked.iter().map(each).collect();
             return all.ok_or_else(|| self.unplaced());
@@ -603,6 +645,11 @@ impl ImportPage {
             return;
         }
         cx.notify();
+        // Before it opened by itself, or to try again one that failed.
+        let link = self.link.read(cx).text().to_string();
+        if self.torrents.open.is_none() && self.open_link(&link, cx) {
+            return;
+        }
         let taken = |form: &[(Source, ImportMedia)]| self.beside.as_ref().is_some_and(|b| form.iter().any(|(_, m)| b.has(m)));
         let wanted = match self.collect(cx) {
             Ok(form) if taken(&form) => {
@@ -652,10 +699,15 @@ impl ImportPage {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
             }
             let mut added = Vec::new();
+            let mut taken = Vec::new();
             let mut res = Ok(());
             let mut without_subtitle = None;
             for ((source, media), subtitles) in wanted.into_iter().zip(shared) {
                 let (client, versions, server, ids) = (client.clone(), versions.clone(), server.clone(), ids.clone());
+                let remote = match &source {
+                    Source::Torrent(_, file) => Some(*file),
+                    _ => None,
+                };
                 let one = crate::tokio_rt::run_tokio(async move {
                     // The video goes even if one of its subtitles can't.
                     let attach = async |job: &str| {
@@ -667,6 +719,10 @@ impl ImportPage {
                     let path = match source {
                         Source::Link(link) => {
                             let job = client.add(&link, &media, ids.as_ref(), &versions, on_pc).await?;
+                            return Ok((None, attach(&job).await.err()));
+                        }
+                        Source::Torrent(id, file) => {
+                            let job = client.add_from_torrent(&id, file, &media, ids.as_ref(), &versions, on_pc).await?;
                             return Ok((None, attach(&job).await.err()));
                         }
                         Source::File(path) => path,
@@ -682,6 +738,7 @@ impl ImportPage {
                 match one {
                     Ok((upload, failed)) => {
                         added.extend(upload);
+                        taken.extend(remote);
                         without_subtitle = failed.or(without_subtitle);
                     }
                     // The others go on; the last reason is shown, and what failed stays in the form.
@@ -691,6 +748,9 @@ impl ImportPage {
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
                 this.picked.retain(|p| !added.iter().any(|u: &Upload| u.path == p.path));
+                if !taken.is_empty() {
+                    this.torrent_taken(&taken, cx);
+                }
                 this.app_state.update(cx, |s, cx| added.into_iter().for_each(|u| s.add_upload(u, cx)));
                 if let Some(e) = without_subtitle {
                     let text = trf("The video went without its subtitle: {}", &[&user_facing_error(&e)]);
@@ -722,6 +782,7 @@ impl ImportPage {
         if !self.audio_chosen {
             self.set_suggestion(None);
         }
+        self.forget_hunt();
         self.link.update(cx, |i, cx| i.clear(cx));
         let another_goes_there = self.is_episode && !several && self.beside.as_ref().is_none_or(|b| b.only().is_none());
         if !another_goes_there {
@@ -752,6 +813,7 @@ impl ImportPage {
             cx.notify();
             return;
         };
+        self.ask_about_torrents(cx);
         self.fetching = true;
         cx.spawn(async move |this, cx| {
             let res = crate::tokio_rt::run_tokio(async move { client.list().await }).await;
@@ -824,7 +886,10 @@ impl ImportPage {
                     transitions::set_target(id, if *on { 1.0 } else { 0.0 }, 140, window, cx);
                 })
                 .on_press(cx.listener(move |this, _, _, cx| {
-                    this.is_episode = episode;
+                    if this.is_episode != episode {
+                        this.is_episode = episode;
+                        this.torrent_changed_kind(cx);
+                    }
                     this.form_error = None;
                     cx.notify();
                 }))
@@ -842,6 +907,7 @@ impl ImportPage {
             .mb(px(metrics.d(28.)))
             .child(kind("import-movie", tr("Movie"), false, cx))
             .child(kind("import-episode", tr("Episode"), true, cx));
+        let torrent = self.torrents.open.is_some();
         let small = metrics.d(180.);
         let gap = px(metrics.d(22.));
         let this = cx.entity();
@@ -851,13 +917,15 @@ impl ImportPage {
             .min_w_0()
             .when(self.looking, |form| form.child(self.render_looking(metrics)))
             .when_some(self.beside.as_ref(), |form, b| form.child(self.render_beside(b, metrics, cx)))
-            .when(self.picked.is_empty(), |form| {
-                form.when(self.beside.is_none(), |form| form.child(kinds)).child(
+            .children(self.render_torrent(metrics, cx))
+            .when(self.beside.is_none() && (torrent || self.picked.is_empty()), |form| form.child(kinds))
+            .when(!torrent && self.picked.is_empty(), |form| {
+                form.child(
                     div()
                         .flex()
                         .items_end()
                         .gap(gap)
-                        .child(div().flex_1().min_w_0().child(field(tr("Link or file"), &self.link, metrics, window, cx)))
+                        .child(div().flex_1().min_w_0().child(field(if self.torrents.here.is_some_and(|s| s.enabled) { tr("Link, magnet or file") } else { tr("Link or file") }, &self.link, metrics, window, cx)))
                         .child(div().mb(px(metrics.d(24.))).child(button(
                             "import-choose",
                             Some(IconName::FileVideo),
@@ -872,7 +940,7 @@ impl ImportPage {
                         ))),
                 )
             })
-            .when(!self.picked.is_empty(), |form| form.child(self.render_picked(metrics, cx)))
+            .when(!torrent && !self.picked.is_empty(), |form| form.child(self.render_picked(metrics, cx)))
             .when(self.beside.is_none(), |form| {
                 form.child(
                     div()
@@ -895,6 +963,7 @@ impl ImportPage {
                         .children(self.render_place(metrics, cx)),
                 )
             })
+            .children(self.render_hunt(metrics, cx))
             .when(!self.subtitles.is_empty(), |form| form.child(self.render_subtitles(metrics, cx)))
             .child(self.render_audio(metrics, cx))
             .child(self.render_versions(metrics, cx))
@@ -903,7 +972,7 @@ impl ImportPage {
                 div().mt(px(metrics.d(14.))).flex().when(self.sending, |d| d.opacity(0.6)).child(button(
                     "import-submit",
                     None,
-                    if !self.picked.is_empty() {
+                    if self.picked.len() > 1 {
                         trf("Import {} episodes", &[&self.picked.len()])
                     } else if self.is_episode { tr("Import episode").to_string() } else { tr("Import movie").to_string() },
                     On::Page,
@@ -1096,6 +1165,7 @@ impl ImportPage {
                     (_, Some(size)) => trf("Up to {} more", &[&format_bytes(Some(size as i64))]),
                     _ => tr("The size shows up after the download").to_string(),
                 },
+                _ if self.torrents.open.is_some() => tr("The size shows up after the download").to_string(),
                 _ if local => tr("The size shows up once the file is sent").to_string(),
                 _ if measuring => tr("Measuring the video…").to_string(),
                 (_, Some(_), None) => tr("The size shows up after the download").to_string(),
@@ -1252,12 +1322,22 @@ impl ImportPage {
         let moving = matches!(here, None | Some(SendState::Sending(_) | SendState::Sent));
         let downloading = job.status == ImportStatus::Downloading || (uploading && !arrived && moving);
         let size = |n: u64| format_bytes(Some(n.min(i64::MAX as u64) as i64));
-        let detail = match (downloading, job.progress()) {
+        let torrent = job.torrent.filter(|_| job.status == ImportStatus::Downloading);
+        let detail = match (downloading && !(torrent.is_some() && job.error.is_some()), job.progress()) {
+            (true, Some(p)) if let Some(t) = torrent => {
+                let so_far = trf("{}% of {}", &[&(p * 100.0).floor(), &size(job.total.unwrap_or_default())]);
+                match (t.speed, t.seeds) {
+                    (0, _) => trf("Looking for sources: {}", &[&so_far]),
+                    (speed, 1) => trf("{}, {} a second, 1 source", &[&so_far, &size(speed)]),
+                    (speed, seeds) => trf("{}, {} a second, {} sources", &[&so_far, &size(speed), &seeds]),
+                }
+            }
             (true, Some(p)) => trf(
                 "{}: {}% of {}",
                 &[&label, &(p * 100.0).floor(), &size(job.total.unwrap_or_default())],
             ),
             (true, None) => format!("{label}: {}", size(job.downloaded)),
+            _ if let (Some(e), true) = (&job.error, job.torrent.is_some() && job.status == ImportStatus::Downloading) => format!("{label}: {e}"),
             _ if let Some(up) = &job.drive => format!("{label}, {}", up.label()),
             _ if job.status == ImportStatus::Done => format!("{label}, {}", size(job.downloaded)),
             _ if let Some(SendState::Held(why)) = &here => format!("{label}: {why}"),
@@ -1475,7 +1555,7 @@ fn field(
         )
 }
 
-fn notice(text: String, metrics: &DisplayMetrics) -> impl IntoElement {
+fn notice(text: String, metrics: &DisplayMetrics) -> gpui::Div {
     div()
         .mb(px(metrics.d(20.)))
         .pl(px(metrics.d(20.)))

@@ -172,6 +172,9 @@ pub struct TitleDetails {
     /// What was settled for the files of this series before.
     #[serde(default)]
     pub numbering: Option<Numbering>,
+    /// What the torrent sites are likely to call it, when no other name here is that.
+    #[serde(default)]
+    pub english_title: Option<String>,
 }
 
 impl TitleDetails {

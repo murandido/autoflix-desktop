@@ -15,5 +15,6 @@ pub mod normalizer;
 pub mod pc_convert;
 pub mod subtitles;
 pub mod titles;
+pub mod torrents;
 pub mod uploads;
 pub mod wake_lock;
