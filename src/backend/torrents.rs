@@ -19,7 +19,7 @@ pub struct Support {
     pub search: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Release {
     pub id: String,
     pub title: String,
@@ -31,6 +31,11 @@ pub struct Release {
 impl Release {
     /// Dubbed, subtitled or dual audio, when its name says.
     pub fn audio(&self) -> Option<AudioTag> {
+        // How the server's reader of Brazilian sites marks what it found.
+        let lower = self.title.to_ascii_lowercase();
+        if lower.contains("[brazilian]") {
+            return Some(if lower.contains("[eng]") || lower.contains("[jap]") { AudioTag::Dual } else { AudioTag::Dubbed });
+        }
         suggest(&format!("{}.mkv", self.title), None, false, "").map(|(tag, _)| tag)
     }
 }
@@ -100,7 +105,7 @@ impl ImportClient {
     pub async fn find_releases(&self, queries: &[String], series: bool) -> Result<Findings> {
         let body = serde_json::json!({ "queries": queries, "series": series });
         // The server waits for the slowest site before it answers.
-        let req = self.request(Method::POST, "releases").timeout(Duration::from_secs(45)).json(&body);
+        let req = self.request(Method::POST, "releases").timeout(Duration::from_secs(60)).json(&body);
         Ok(accepted(req.send().await?).await?.json().await?)
     }
 
@@ -218,6 +223,14 @@ pub fn may_have(release: &str, (season, episode): (u16, Option<u16>)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brazilian_sites_say_the_audio_in_brackets() {
+        let audio = |t: &str| Release { title: t.into(), ..Release::default() }.audio();
+        assert_eq!(audio("Interestelar.2014.BluRay.1080p.x264 [Brazilian] [Eng]"), Some(AudioTag::Dual));
+        assert_eq!(audio("Tropa.De.Elite.2007.1080p [Brazilian]"), Some(AudioTag::Dubbed));
+        assert_eq!(audio("Interstellar.2014.1080p [Eng]"), None);
+    }
 
     #[test]
     fn links_of_torrents_are_told_from_videos() {

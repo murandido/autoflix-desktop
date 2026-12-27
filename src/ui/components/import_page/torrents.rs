@@ -9,7 +9,7 @@ use gpui::{Context, CursorStyle, IntoElement, SharedString, div, prelude::*, px,
 use super::{ImportPage, Picked};
 use crate::backend::imports::{AudioTag, guess_from_name};
 use crate::backend::jellyfin::user_facing_error;
-use crate::backend::local_audio::suggest;
+use crate::backend::local_audio::{Reason, suggest};
 use crate::backend::titles::{Numbering, TitleKind};
 use crate::backend::torrents::{Findings, From, Opened, Release, RemoteVideo, Support, is_torrent_link, may_have, names, queries};
 use crate::i18n::{tr, trf};
@@ -55,6 +55,8 @@ pub(super) struct Open {
     name: String,
     /// What it was opened from, when that was the link field.
     link: Option<String>,
+    /// The audio its site told of.
+    told: Option<AudioTag>,
     /// The episode searched for, to pick only it from a whole season.
     wanted: Option<u16>,
     videos: Option<Vec<RemoteVideo>>,
@@ -237,6 +239,10 @@ impl ImportPage {
             From::Release(id) => Some(id.clone()),
             _ => None,
         };
+        let told = match self.torrents.hunt.as_ref().map(|h| &h.state) {
+            Some(Hunting::Found(f)) => f.found.iter().find(|r| Some(&r.id) == release.as_ref()).and_then(Release::audio),
+            _ => None,
+        };
         if let Some(h) = self.torrents.hunt.as_mut() {
             h.failed = None;
         }
@@ -248,7 +254,7 @@ impl ImportPage {
         };
         // By the number in the files, which is what the form asks for.
         let wanted = self.typed_number(cx).filter(|_| self.is_episode).map(|n| n.episode);
-        self.torrents.open = Some(Open { id: None, name, link, wanted, videos: None, on: HashSet::new() });
+        self.torrents.open = Some(Open { id: None, name, link, told, wanted, videos: None, on: HashSet::new() });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let current = |this: &Self| this.torrents.turn == turn && this.torrents.open.is_some();
@@ -331,9 +337,10 @@ impl ImportPage {
         // What has many files says more in its own name than in theirs.
         let name = format!("{} {}", o.name, o.videos.first().map(|v| v.file_name()).unwrap_or_default());
         open.videos = Some(o.videos);
+        let told = open.told.map(|tag| (tag, Reason::Name));
         if !(self.audio_chosen && episodes) {
             self.audio_chosen = false;
-            self.set_suggestion(suggest(&name, None, false, ""));
+            self.set_suggestion(suggest(&name, None, false, "").or(told));
         }
         self.pick_from_torrent(cx);
         self.skip_what_is_here(cx);
@@ -511,7 +518,8 @@ impl ImportPage {
             1 => tr("1 source").to_string(),
             n => trf("{} sources", &[&n]),
         };
-        let mut about = vec![size(r.size), seeds];
+        // Some sites don't say the size.
+        let mut about = if r.size > 0 { vec![size(r.size), seeds] } else { vec![seeds] };
         about.extend(r.audio().map(|a| AudioTag::label(a).to_string()));
         about.push(r.site.clone());
         let failed = self.torrents.hunt.as_ref().and_then(|h| h.failed.as_ref()).filter(|(id, _)| *id == r.id);
