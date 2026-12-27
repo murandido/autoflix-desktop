@@ -1,5 +1,6 @@
 //! Adds films and episodes to the server from a link or from this computer, and follows the server's downloads.
 
+mod numbering;
 mod titles;
 
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use crate::i18n::{tr, trf};
 use crate::backend::languages::{canonical_code, own_language};
 use crate::backend::local_audio::{Reason, listen, suggest};
 use crate::backend::pc_convert::Phase;
+use crate::backend::titles::FileNumber;
 use crate::backend::subtitles::{Shelf, SubtitleFile, beside, subtitles_in};
 use crate::backend::uploads::{Upload, local_video, videos_in};
 use crate::ui::app_state::CrustyFinState;
@@ -42,8 +44,8 @@ use titles::Finder;
 #[derive(Clone)]
 struct Picked {
     path: PathBuf,
-    season: u16,
-    episode: u16,
+    /// As its name says, which may not be how the library counts.
+    number: FileNumber,
 }
 
 /// A title already in the library that is getting another file.
@@ -105,6 +107,13 @@ pub struct ImportPage {
     beside: Option<Beside>,
     looking: bool,
     finder: Finder,
+    /// The numbers in the name of the file or link in the form.
+    named: Option<FileNumber>,
+    /// Its name calls it a special, numbered or not.
+    named_special: bool,
+    /// Where a released season really starts, to correct the list.
+    start_season: Entity<TextInput>,
+    start_episode: Entity<TextInput>,
     /// Several episodes chosen at once, in place of the link and the numbers.
     picked: Vec<Picked>,
     /// Subtitle files to go along.
@@ -147,6 +156,8 @@ impl ImportPage {
         let year = cx.new(|cx| TextInput::new(cx).with_placeholder(tr("YYYY")));
         let season = cx.new(|cx| TextInput::new(cx).with_placeholder("1"));
         let episode = cx.new(|cx| TextInput::new(cx).with_placeholder("1"));
+        let start_season = cx.new(|cx| TextInput::new(cx).with_placeholder("1"));
+        let start_episode = cx.new(|cx| TextInput::new(cx).with_placeholder("1"));
 
         let mut subs: Vec<Subscription> = [&link, &title, &year, &season, &episode]
             .into_iter()
@@ -174,11 +185,13 @@ impl ImportPage {
             }));
         }
 
-        subs.push(cx.subscribe(&season, |_, _, ev: &TextInputEvent, cx| {
-            if matches!(ev, TextInputEvent::Change(_)) {
-                cx.notify();
-            }
-        }));
+        for input in [&season, &episode] {
+            subs.push(cx.subscribe(input, |_, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Change(_)) {
+                    cx.notify();
+                }
+            }));
+        }
 
         let mut this = Self {
             app_state,
@@ -192,6 +205,10 @@ impl ImportPage {
             beside: None,
             looking: false,
             finder: Finder::default(),
+            named: None,
+            named_special: false,
+            start_season,
+            start_episode,
             picked: Vec::new(),
             subtitles: Vec::new(),
             audio: None,
@@ -313,10 +330,10 @@ impl ImportPage {
                 Some(file) => guess_from_name(&file_name(&file)),
                 None => guess_from_link(link),
             };
-            let numbers = name.and_then(|g| g.episode).filter(|_| self.is_episode && self.beside.as_ref().is_none_or(|b| b.only().is_none()));
-            if let Some((season, episode)) = numbers {
-                self.season.update(cx, |i, cx| i.set_text(season.to_string(), cx));
-                self.episode.update(cx, |i, cx| i.set_text(episode.to_string(), cx));
+            let name = name.filter(|_| self.is_episode && self.beside.as_ref().is_none_or(|b| b.only().is_none()));
+            if let Some(name) = name.filter(|g| g.special || g.episode.is_some()) {
+                (self.named, self.named_special) = (name.episode, name.special);
+                self.settle_numbering(cx);
             }
             return;
         }
@@ -331,13 +348,14 @@ impl ImportPage {
         let Some(guess) = guess else {
             return;
         };
-        self.is_episode = guess.episode.is_some();
+        self.is_episode = guess.episode.is_some() || guess.special;
+        (self.named, self.named_special) = (guess.episode, guess.special);
         self.guessed_title = guess.title.clone();
         let number = |n: Option<u16>| n.map(|n| n.to_string()).unwrap_or_default();
         self.title.update(cx, |i, cx| i.set_text(guess.title, cx));
         self.year.update(cx, |i, cx| i.set_text(number(guess.year), cx));
-        self.season.update(cx, |i, cx| i.set_text(number(guess.episode.map(|e| e.0)), cx));
-        self.episode.update(cx, |i, cx| i.set_text(number(guess.episode.map(|e| e.1)), cx));
+        self.season.update(cx, |i, cx| i.set_text(number(guess.episode.and_then(|e| e.season)), cx));
+        self.episode.update(cx, |i, cx| i.set_text(number(guess.episode.map(|e| e.episode)), cx));
         self.look_up_title(cx);
     }
 
@@ -398,25 +416,27 @@ impl ImportPage {
         for path in files {
             let guess = guess_from_name(&file_name(path));
             match guess.as_ref().and_then(|g| g.episode) {
-                Some((season, episode)) if !self.picked.iter().any(|p| (p.season, p.episode) == (season, episode)) => {
-                    self.picked.push(Picked { path: path.clone(), season, episode });
+                Some(number) if !self.picked.iter().any(|p| p.number == number) => {
+                    self.picked.push(Picked { path: path.clone(), number });
                     first = first.or(guess);
                 }
                 _ => left_out.push(file_name(path)),
             }
         }
-        self.picked.sort_by_key(|p| (p.season, p.episode));
+        self.picked.sort_by_key(|p| (p.number.special, p.number.season, p.number.episode));
         self.form_error = (!left_out.is_empty()).then(|| {
             trf("Left out, send one at a time: {}", &[&left_out.join(", ")])
         });
         let Some(guess) = first else { return };
         self.is_episode = true;
+        self.named = Some(self.picked[0].number);
+        self.named_special = self.picked[0].number.special;
         self.link.update(cx, |i, cx| i.clear(cx));
         // A season comes from one place, so one episode speaks for all.
         let one = self.picked[0].path.to_string_lossy().into_owned();
         self.suggest_audio(&one, cx);
         if self.beside.is_some() || self.has_chosen_title() {
-            return;
+            return self.settle_numbering(cx);
         }
         self.guessed_title = guess.title.clone();
         self.title.update(cx, |i, cx| i.set_text(guess.title, cx));
@@ -508,7 +528,6 @@ impl ImportPage {
 
     fn collect(&self, cx: &Context<Self>) -> Result<Vec<(Source, ImportMedia)>, &'static str> {
         let text = |i: &Entity<TextInput>| i.read(cx).text().trim().to_string();
-        let number = |i: &Entity<TextInput>| text(i).parse::<u16>().ok();
         let (link, title) = (text(&self.link), text(&self.title));
         let source = match local_video(&link) {
             Some(file) => Source::File(file),
@@ -529,21 +548,24 @@ impl ImportPage {
             },
         };
         let audio = self.audio;
+        if self.is_episode && self.seasons_pending() {
+            return Err(tr("Still looking up the seasons of this series. Try again in a moment."));
+        }
         if !self.picked.is_empty() {
             let each = |p: &Picked| {
-                let media = ImportMedia::Episode { title: title.clone(), year, season: p.season, episode: p.episode, audio };
-                (Source::File(p.path.clone()), media)
+                let (season, episode) = self.placed(p.number)?;
+                let media = ImportMedia::Episode { title: title.clone(), year, season, episode, audio };
+                Some((Source::File(p.path.clone()), media))
             };
-            return Ok(self.picked.iter().map(each).collect());
+            let all: Option<Vec<_>> = self.picked.iter().map(each).collect();
+            return all.ok_or_else(|| self.unplaced());
         }
         if !self.is_episode {
             return Ok(vec![(source, ImportMedia::Movie { title, year, audio })]);
         }
-        match (number(&self.season), number(&self.episode)) {
-            (Some(season), Some(episode)) => {
-                Ok(vec![(source, ImportMedia::Episode { title, year, season, episode, audio })])
-            }
-            _ => Err(tr("Enter the season and episode numbers")),
+        match self.typed_number(cx).and_then(|n| self.placed(n)) {
+            Some((season, episode)) => Ok(vec![(source, ImportMedia::Episode { title, year, season, episode, audio })]),
+            None => Err(self.unplaced()),
         }
     }
 
@@ -552,10 +574,12 @@ impl ImportPage {
         if wanted.len() == 1 {
             return Some(0);
         }
-        wanted.iter().position(|(source, media)| {
+        wanted.iter().enumerate().position(|(i, (source, media))| {
             let named = matches!(source, Source::File(f) if s.is_for(f));
             let numbered = matches!(media, ImportMedia::Episode { season, episode, .. } if s.episode == Some((*season, *episode)));
-            named || numbered
+            // Its own name counts as the video's does.
+            let alike = self.picked.get(i).is_some_and(|p| p.number.season.is_some() && s.episode == p.number.season.map(|n| (n, p.number.episode)));
+            named || if self.picked.is_empty() { numbered } else { alike }
         })
     }
 
@@ -610,6 +634,7 @@ impl ImportPage {
         let several = !self.picked.is_empty();
         let versions = self.versions.clone();
         let ids = self.chosen_ids();
+        self.keep_numbering(cx);
         let server = self.app_state.read(cx).upload_server().unwrap_or_default();
         let wants_pc = self.on_pc && !versions.is_empty();
         let app = self.app_state.clone();
@@ -705,8 +730,10 @@ impl ImportPage {
         if another_goes_there {
             // Kept as if typed, so the next link doesn't rename the series.
             self.guessed_title.clear();
-            let next = self.episode.read(cx).text().trim().parse::<u16>().map_or(1, |e| e.saturating_add(1));
-            self.episode.update(cx, |i, cx| i.set_text(next.to_string(), cx));
+            (self.named, self.named_special) = (None, false);
+            // Whatever comes after a special may be something else.
+            let next = self.counts_up().then(|| self.episode.read(cx).text().trim().parse::<u16>().map_or(1, |e| e.saturating_add(1)));
+            self.episode.update(cx, |i, cx| i.set_text(next.map(|n| n.to_string()).unwrap_or_default(), cx));
         } else {
             self.title.update(cx, |i, cx| i.clear(cx));
             self.year.update(cx, |i, cx| i.clear(cx));
@@ -856,13 +883,16 @@ impl ImportPage {
                 )
             })
             .children(self.render_titles(metrics, cx))
+            .children(self.render_numbering(metrics, window, cx))
             .when(self.is_episode && self.picked.is_empty() && self.beside.as_ref().is_none_or(|b| b.only().is_none()), |form| {
                 form.child(
                     div()
                         .flex()
+                        .items_end()
                         .gap(gap)
-                        .child(div().w(px(small)).child(field(tr("Season"), &self.season, metrics, window, cx)))
-                        .child(div().w(px(small)).child(field(tr("Episode"), &self.episode, metrics, window, cx))),
+                        .when(self.asks_season(), |d| d.child(div().w(px(small)).child(field(tr("Season"), &self.season, metrics, window, cx))))
+                        .child(div().w(px(small)).child(field(tr("Episode"), &self.episode, metrics, window, cx)))
+                        .children(self.render_place(metrics, cx)),
                 )
             })
             .when(!self.subtitles.is_empty(), |form| form.child(self.render_subtitles(metrics, cx)))
@@ -1015,14 +1045,14 @@ impl ImportPage {
                         div()
                             .flex_shrink_0()
                             .font_weight(gpui::FontWeight::BOLD)
-                            .child(format!("S{:02}E{:02}", p.season, p.episode)),
+                            .child(self.number_label(p.number)),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_color(colors::text_secondary())
-                            .child(ellipsis(file_name(&p.path))),
+                            .child(ellipsis(self.picked_label(p.number, file_name(&p.path)))),
                     )
             }))
     }

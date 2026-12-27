@@ -62,7 +62,7 @@ impl SubtitleFile {
             Language::French => "fr",
             _ => "en",
         };
-        let episode = guess_from_name(&format!("{name}.mkv")).and_then(|g| g.episode);
+        let episode = guess_from_name(&format!("{name}.mkv")).and_then(|g| g.episode).and_then(|n| Some((n.season?, n.episode)));
         Self { language: found.unwrap_or(own).to_string(), forced, sdh, episode, path }
     }
 

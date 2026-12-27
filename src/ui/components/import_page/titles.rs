@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui::{Context, CursorStyle, IntoElement, SharedString, div, prelude::*, px, relative};
 
 use super::ImportPage;
+use super::numbering::Count;
 use crate::backend::jellyfin::user_facing_error;
 use crate::backend::titles::{FoundTitle, Search, TitleDetails, TitleIds, TitleKind};
 use crate::i18n::{tr, trf};
@@ -27,12 +28,15 @@ pub(super) struct Finder {
     query: Option<Query>,
     found: Vec<FoundTitle>,
     failed: Option<String>,
-    chosen: Option<Chosen>,
+    pub(super) chosen: Option<Chosen>,
+    pub(super) count: Count,
 }
 
-struct Chosen {
-    title: FoundTitle,
-    details: Option<TitleDetails>,
+pub(super) struct Chosen {
+    pub(super) title: FoundTitle,
+    pub(super) details: Option<TitleDetails>,
+    /// The details are on their way.
+    pub(super) pending: bool,
 }
 
 impl ImportPage {
@@ -99,19 +103,29 @@ impl ImportPage {
         self.title.update(cx, |i, cx| i.set_text(title.title.clone(), cx));
         self.year.update(cx, |i, cx| i.set_text(year, cx));
         self.finder.query = Some(self.typed_title(cx));
-        self.finder.chosen = Some(Chosen { title: title.clone(), details: None });
+        self.finder.chosen = Some(Chosen { title: title.clone(), details: None, pending: true });
+        self.finder.count = Count::default();
         cx.notify();
         if let Some(item) = title.item.clone() {
             self.go_beside(item, self.is_episode, cx);
         }
+        self.look_at_seasons(title, cx);
+    }
+
+    /// Asks for what the search didn't say of the chosen title.
+    pub(super) fn look_at_seasons(&mut self, title: FoundTitle, cx: &mut Context<Self>) {
         let Some(client) = self.client(cx) else { return };
         cx.spawn(async move |this, cx| {
             let asked = title.clone();
             let res = crate::tokio_rt::run_tokio(async move { client.title_details(&asked).await }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(chosen) = this.finder.chosen.as_mut().filter(|c| c.title == title) else { return };
+                chosen.pending = false;
                 match res {
-                    Ok(d) => chosen.details = Some(d),
+                    Ok(d) => {
+                        chosen.details = Some(d);
+                        this.settle_numbering(cx);
+                    }
                     // The search already said enough to import it.
                     Err(e) => log::warn!("no details of the chosen title: {e:#}"),
                 }
@@ -206,7 +220,8 @@ impl ImportPage {
             Some(y) => format!("{} ({y})", found.title),
             None => found.title.clone(),
         };
-        let asked = self.season.read(cx).text().trim().parse().ok();
+        let typed = self.typed_number(cx);
+        let asked = typed.and_then(|n| self.placed(n)).map(|(s, _)| s).or(typed.and_then(|n| n.season)).or((!self.counts_up()).then_some(0));
         let series = chosen.details.as_ref().filter(|_| found.kind == TitleKind::Series);
         let mut lines: Vec<String> = Vec::new();
         if !found.original_title.is_empty() && found.original_title != found.title {
@@ -238,6 +253,7 @@ impl ImportPage {
                 d.child(div().flex_shrink_0().child(button("import-title-other", None, tr("Choose another"), On::Page, false, metrics, move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         this.finder.chosen = None;
+                        this.finder.count = Count::default();
                         this.finder.query = None;
                         this.look_up_title(cx);
                     })

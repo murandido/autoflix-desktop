@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::jellyfin::JellyfinService;
 use crate::backend::normalizer::normalize_server_url;
-use crate::backend::titles::TitleIds;
+use crate::backend::titles::{FileNumber, TitleIds};
 use crate::i18n::{tr, trf};
 
 /// What sets a file apart from others of the same title.
@@ -422,7 +422,9 @@ pub(super) const VIDEO_EXTENSIONS: [&str; 8] = ["mkv", "mp4", "m4v", "webm", "av
 pub struct NameGuess {
     pub title: String,
     pub year: Option<u16>,
-    pub episode: Option<(u16, u16)>,
+    pub episode: Option<FileNumber>,
+    /// An OVA or a special, whether or not it is numbered.
+    pub special: bool,
 }
 
 /// Reads "Some.Movie.2008.1080p.mkv" or "Show.S01E02.mkv" at the end of `link`.
@@ -439,14 +441,36 @@ pub fn guess_from_name(name: &str) -> Option<NameGuess> {
     if !VIDEO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
         return None;
     }
+    // "[Group] Title - 29 [1080p]", as anime comes.
+    let untagged = stem.strip_prefix('[').and_then(|s| s.split_once(']')).map(|(_, rest)| rest).filter(|r| !r.trim().is_empty());
+    let (stem, grouped) = (untagged.unwrap_or(stem), untagged.is_some());
     let mut guess = NameGuess::default();
     let mut words: Vec<&str> = Vec::new();
+    let mut mark = None;
     for word in stem.split(|c: char| c.is_whitespace() || "._()[]".contains(c)) {
         if word.is_empty() {
             continue;
         }
-        if let Some(ep) = season_episode(word) {
-            guess.episode = Some(ep);
+        if let Some((season, episode)) = season_episode(word) {
+            guess.episode = Some(FileNumber { season: Some(season), episode, special: false });
+            break;
+        }
+        if !words.is_empty() && let Some((name, number)) = special_mark(word, grouped) {
+            words.push(name);
+            mark = Some(words.len());
+            if let Some(episode) = number {
+                guess.episode = Some(FileNumber { season: None, episode, special: true });
+                break;
+            }
+            continue;
+        }
+        if mark == Some(words.len()) && let Some(episode) = bare_episode(word, true) {
+            guess.episode = Some(FileNumber { season: None, episode, special: true });
+            break;
+        }
+        if words.len() > 1 && words.last() == Some(&"-") && let Some(episode) = bare_episode(word, grouped) {
+            words.pop();
+            guess.episode = Some(FileNumber { season: take_season(&mut words), episode, special: false });
             break;
         }
         // The title can start with a number that looks like a year ("2012", "1917").
@@ -461,8 +485,51 @@ pub fn guess_from_name(name: &str) -> Option<NameGuess> {
         }
         words.push(word);
     }
+    // "Assassination Special Class" isn't one; "Title Special - 02" is.
+    guess.special = mark.is_some_and(|m| words[m..].iter().all(|w| *w == "-"));
+    if let Some(n) = guess.episode.as_mut().filter(|n| n.season.is_none()) {
+        n.special = guess.special;
+    }
     guess.title = words.join(" ").trim_matches(['-', ' ']).to_string();
     (!guess.title.is_empty()).then_some(guess)
+}
+
+/// "29" or "05v2" after a dash. A lone digit is as likely the number of a film.
+fn bare_episode(word: &str, grouped: bool) -> Option<u16> {
+    let number = word.split_once(['v', 'V']).map_or(word, |(n, _)| n);
+    let n = number.parse::<u16>().ok().filter(|n| *n < 1900)?;
+    (grouped || number.len() > 1).then_some(n)
+}
+
+/// "OVA", "OVA2" or, in the names groups give, "SP1" and "Special": the word, and its number.
+fn special_mark(word: &str, grouped: bool) -> Option<(&str, Option<u16>)> {
+    let name = word.trim_end_matches(|c: char| c.is_ascii_digit());
+    let always = ["ova", "ovas", "oad", "oads"];
+    let sometimes = ["sp", "special", "specials", "especial", "especiais"];
+    let lower = name.to_ascii_lowercase();
+    let is = always.contains(&lower.as_str()) || grouped && sometimes.contains(&lower.as_str());
+    is.then(|| (name, word[name.len()..].parse().ok()))
+}
+
+/// The season at the end of a title: "S2", "Season 2" or "2nd Season".
+fn take_season(words: &mut Vec<&str>) -> Option<u16> {
+    let lower = |w: &&str| w.to_ascii_lowercase();
+    let last = words.last().map(lower)?;
+    let before = words.len().checked_sub(2).and_then(|i| words.get(i)).map(lower).unwrap_or_default();
+    let (season, taken) = if let Some(n) = last.strip_prefix('s').and_then(|n| n.parse().ok()) {
+        (n, 1)
+    } else if before == "season" {
+        (last.parse().ok()?, 2)
+    } else if last == "season" {
+        (["st", "nd", "rd", "th"].iter().find_map(|end| before.strip_suffix(end))?.parse().ok()?, 2)
+    } else {
+        return None;
+    };
+    if words.len() <= taken {
+        return None;
+    }
+    words.truncate(words.len() - taken);
+    Some(season)
 }
 
 fn season_episode(word: &str) -> Option<(u16, u16)> {
@@ -493,10 +560,40 @@ mod tests {
         let g = guess("Some.Movie.2008.1080p.BluRay.mkv");
         assert_eq!((g.title.as_str(), g.year, g.episode), ("Some Movie", Some(2008), None));
         let g = guess("Dark%20Show%20(2017)%20S01E02%20Name.mp4");
-        assert_eq!((g.title.as_str(), g.year, g.episode), ("Dark Show", Some(2017), Some((1, 2))));
+        assert_eq!((g.title.as_str(), g.year, g.episode), ("Dark Show", Some(2017), Some(FileNumber { season: Some(1), episode: 2, special: false })));
         let g = guess("2012.2009.mkv");
         assert_eq!((g.title.as_str(), g.year), ("2012", Some(2009)));
         assert_eq!(guess("Clip_720p.mp4").title, "Clip");
+        for (name, title, season, episode) in [
+            ("[SubsPlease] Sousou no Frieren - 29 (1080p) [F02B9CEE].mkv", "Sousou no Frieren", None, 29),
+            ("[Erai-raws] Sousou no Frieren 2nd Season - 05v2 [1080p].mkv", "Sousou no Frieren", Some(2), 5),
+            ("[Grupo] Jujutsu Kaisen S2 - 7 [720p].mkv", "Jujutsu Kaisen", Some(2), 7),
+            ("[Grupo] Mob Psycho 100 - 03.mkv", "Mob Psycho 100", None, 3),
+            ("One Piece - 1071.mkv", "One Piece", None, 1071),
+            ("[Grupo] Dark Show S01E02.mkv", "Dark Show", Some(1), 2),
+        ] {
+            let g = guess_from_name(name).unwrap();
+            assert_eq!((g.title.as_str(), g.episode), (title, Some(FileNumber { season, episode, special: false })), "{name}");
+        }
+        for (name, title, episode) in [
+            ("[Grupo] Shingeki no Kyojin OVA - 02 [1080p].mkv", "Shingeki no Kyojin OVA", Some(2)),
+            ("Shingeki no Kyojin OVA 3 [720p].mkv", "Shingeki no Kyojin OVA", Some(3)),
+            ("Shingeki.no.Kyojin.OVA2.1080p.mkv", "Shingeki no Kyojin OVA", Some(2)),
+            ("[Grupo] Overlord SP1.mkv", "Overlord SP", Some(1)),
+            ("[Grupo] Overlord Special (2016) [1080p].mkv", "Overlord Special", None),
+        ] {
+            let g = guess_from_name(name).unwrap();
+            let number = episode.map(|episode| FileNumber { season: None, episode, special: true });
+            assert_eq!((g.title.as_str(), g.episode, g.special), (title, number, true), "{name}");
+        }
+        for name in ["[Grupo] Assassination Special Class - 03.mkv", "[Grupo] Special A - 05.mkv", "Dark Show S01E02 OVA.mkv"] {
+            let g = guess_from_name(name).unwrap();
+            assert!(!g.special && !g.episode.unwrap().special, "{name}");
+        }
+        assert!(!guess_from_name("Some Special Movie 2008.mkv").unwrap().special);
+        assert_eq!(guess_from_name("Blade Runner - 2049.mkv").unwrap().episode, None);
+        assert_eq!(guess_from_name("Rocky - 2.mkv").unwrap().episode, None);
+        assert_eq!(guess_from_name("[Grupo] Akira (1988).mkv").unwrap().title, "Akira");
         assert_eq!(guess("Filme.Dublado.mkv").title, "Filme");
         assert_eq!(guess("Clip_1080_10s.mp4").title, "Clip");
         assert_eq!(guess_from_link("https://example.com/download"), None);
