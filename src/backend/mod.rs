@@ -3,6 +3,7 @@ pub mod audio_ranker;
 pub mod cache;
 pub mod credits;
 pub mod federation;
+pub mod follows;
 pub mod imports;
 pub mod inbuilt_player;
 pub mod jellyfin;

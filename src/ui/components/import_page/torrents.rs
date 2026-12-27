@@ -124,7 +124,7 @@ impl ImportPage {
         .detach();
     }
 
-    fn can_search(&self) -> bool {
+    pub(super) fn can_search(&self) -> bool {
         self.torrents.here.is_some_and(|s| s.search)
     }
 

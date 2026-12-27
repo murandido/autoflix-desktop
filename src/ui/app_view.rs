@@ -35,6 +35,7 @@ use crate::ui::modals::{
     close_modal::CloseModal,
     copies_modal::CopiesModal,
     audio_tag_modal::AudioTagModal,
+    follow_modal::FollowModal,
     subtitles_modal::SubtitlesModal,
     dashboard_modal::ServerDashboardModal,
     edit_images_modal::EditImagesModal,
@@ -71,6 +72,7 @@ enum MountedModal {
     Copies(Entity<CopiesModal>),
     Subtitles(Entity<SubtitlesModal>),
     AudioTag(Entity<AudioTagModal>),
+    Follow(Entity<FollowModal>),
 }
 
 /// Which page is showing: a view, and what is open in it.
@@ -478,6 +480,7 @@ impl CrustyFinApp {
                 ActiveModal::AudioTag { item_id, title, origin } => {
                     MountedModal::AudioTag(cx.new(|cx| AudioTagModal::new(st, item_id, title, origin, cx)))
                 }
+                ActiveModal::Follow { of, title } => MountedModal::Follow(cx.new(|cx| FollowModal::new(st, of, title, cx))),
                 ActiveModal::CloseWhileConverting => MountedModal::Close(cx.new(|_| CloseModal::new(st))),
             }
         });
@@ -656,6 +659,7 @@ impl CrustyFinApp {
                 | Some(MountedModal::Copies(_))
                 | Some(MountedModal::Subtitles(_))
                 | Some(MountedModal::AudioTag(_))
+                | Some(MountedModal::Follow(_))
                 | None => false,
             };
             if backed_out {
@@ -689,6 +693,7 @@ impl CrustyFinApp {
             | ActiveModal::Copies { .. }
             | ActiveModal::Subtitles { .. }
             | ActiveModal::AudioTag { .. }
+            | ActiveModal::Follow { .. }
             | ActiveModal::MediaInfo(..) => {
                 s.active_modal = None;
                 cx.notify();
@@ -1569,6 +1574,7 @@ impl Render for CrustyFinApp {
                     MountedModal::Copies(m) => m.clone().into_any_element(),
                     MountedModal::Subtitles(m) => m.clone().into_any_element(),
                     MountedModal::AudioTag(m) => m.clone().into_any_element(),
+                    MountedModal::Follow(m) => m.clone().into_any_element(),
                 })
                 // The search shows what is chosen itself.
                 .when(!matches!(mounted, MountedModal::QuickSearch(_)), |root| {

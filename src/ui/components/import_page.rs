@@ -1,5 +1,6 @@
 //! Adds films and episodes to the server from a link or from this computer, and follows the server's downloads.
 
+mod follows;
 mod numbering;
 mod titles;
 mod torrents;
@@ -13,6 +14,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
+use crate::backend::follows::Followed;
 use crate::backend::imports::{
     AudioTag, Estimate, ImportClient, ImportJob, ImportMedia, ImportStatus, ImportVersion, NameGuess, VersionKind,
     VersionStatus, guess_from_link, guess_from_name,
@@ -143,6 +145,8 @@ pub struct ImportPage {
     estimate: Option<(String, Estimate)>,
     measuring: Option<String>,
     jobs: Vec<ImportJob>,
+    /// The series the server follows; nothing from one that can't.
+    followed: Option<Vec<Followed>>,
     /// Whether anything is under way, to look in more often.
     running: bool,
     loading: bool,
@@ -234,6 +238,7 @@ impl ImportPage {
             estimate: None,
             measuring: None,
             jobs: Vec::new(),
+            followed: None,
             running: false,
             loading: true,
             fetching: false,
@@ -816,8 +821,13 @@ impl ImportPage {
         self.ask_about_torrents(cx);
         self.fetching = true;
         cx.spawn(async move |this, cx| {
-            let res = crate::tokio_rt::run_tokio(async move { client.list().await }).await;
+            let (res, followed) = crate::tokio_rt::run_tokio(async move { tokio::join!(client.list(), client.followed()) }).await;
             let _ = this.update(cx, |this, cx| {
+                // The list goes on without them, as it was.
+                match followed {
+                    Ok(f) => this.followed = f,
+                    Err(e) => log::warn!("no list of followed series: {e:#}"),
+                }
                 this.fetching = false;
                 this.loading = false;
                 match res {
@@ -1473,9 +1483,11 @@ impl ImportPage {
                 tr("Paste a link or drag files here to begin. What is on its way shows up here.")
             };
             list = list.child(heading(tr("Under way"))).child(
-                div().text_size(px(metrics.d(27.))).text_color(colors::text_secondary()).child(text),
+                div().mb(px(metrics.d(36.))).text_size(px(metrics.d(27.))).text_color(colors::text_secondary()).child(text),
             );
         }
+        let mut groups = Vec::new();
+        let under_way = usize::from(!running.is_empty());
         for (name, jobs) in [(tr("Under way"), running), (tr("Finished"), finished)] {
             if jobs.is_empty() {
                 continue;
@@ -1484,9 +1496,13 @@ impl ImportPage {
             for job in jobs {
                 group = group.child(self.render_job(job, metrics, cx));
             }
-            list = list.child(group);
+            groups.push(group);
         }
-        list
+        // Before what is finished, which grows without end.
+        if let Some(followed) = self.render_followed(metrics, cx) {
+            groups.insert(under_way, followed);
+        }
+        list.children(groups)
     }
 }
 

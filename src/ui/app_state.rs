@@ -250,8 +250,18 @@ pub enum ActiveModal {
     Copies { item_id: String, title: String, origin: Option<String> },
     Subtitles { item_id: String, title: String, origin: Option<String> },
     AudioTag { item_id: String, title: String, origin: Option<String> },
+    /// Bringing the new episodes of a series without being asked.
+    Follow { of: FollowOf, title: String },
     /// Closing now would throw away a conversion this computer is making.
     CloseWhileConverting,
+}
+
+/// How a series to follow is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FollowOf {
+    Tmdb(u32),
+    /// Something of it in the library.
+    Item(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -9,6 +9,8 @@ use super::numbering::Count;
 use crate::backend::jellyfin::user_facing_error;
 use crate::backend::titles::{FoundTitle, Search, TitleDetails, TitleIds, TitleKind};
 use crate::i18n::{tr, trf};
+use crate::ui::app_state::{ActiveModal, FollowOf};
+use crate::ui::icons::IconName;
 use crate::ui::key_nav::KeyNav;
 use crate::ui::theme::{DisplayMetrics, colors, lerp_hsla, radii};
 use crate::ui::transitions;
@@ -223,6 +225,7 @@ impl ImportPage {
         let typed = self.typed_number(cx);
         let asked = typed.and_then(|n| self.placed(n)).map(|(s, _)| s).or(typed.and_then(|n| n.season)).or((!self.counts_up()).then_some(0));
         let series = chosen.details.as_ref().filter(|_| found.kind == TitleKind::Series);
+        let series_id = found.ids.tmdb.filter(|_| found.kind == TitleKind::Series && self.can_follow());
         let mut lines: Vec<String> = Vec::new();
         if !found.original_title.is_empty() && found.original_title != found.title {
             lines.push(trf("Original title: {}", &[&found.original_title]));
@@ -246,7 +249,18 @@ impl ImportPage {
                     .children(lines.into_iter().map(|l| {
                         div().mt(px(metrics.d(4.))).text_size(px(metrics.d(23.))).line_height(relative(1.35)).text_color(colors::text_secondary()).child(l)
                     }))
-                    .child(credit(metrics)),
+                    .child(credit(metrics))
+                    .when_some(series_id, |d, id| {
+                        let (app, name) = (self.app_state.clone(), found.title.clone());
+                        let label = if self.follows(id) { tr("Following") } else { tr("Follow series") };
+                        d.child(div().mt(px(metrics.d(18.))).flex().child(button("import-follow", Some(IconName::Tv), label, On::Page, false, metrics, move |_, _, cx| {
+                            let modal = ActiveModal::Follow { of: FollowOf::Tmdb(id), title: name.clone() };
+                            app.update(cx, |s, cx| {
+                                s.active_modal = Some(modal);
+                                cx.notify();
+                            })
+                        })))
+                    }),
             )
             // Beside a title already there, its own row has the way out.
             .when(self.beside.is_none(), |d| {
