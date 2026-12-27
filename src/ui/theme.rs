@@ -74,7 +74,7 @@ fn rgb_with_alpha(hex: u32, alpha: f32) -> Hsla {
 }
 
 impl ResolvedTheme {
-    /// The one look Autoflix has. DESIGN.md says what each colour is for.
+    /// The one look Autoflix has. docs/identidade.md says what each colour is for.
     pub fn autoflix() -> Self {
         Self {
             canvas: rgb(0x0F0F10).into(),
@@ -819,7 +819,7 @@ pub fn hover_pill_layer(hover_t: f32, grow_px: f32, radius: Pixels, bg: Hsla) ->
 
 #[derive(Debug, Clone, Copy)]
 pub struct DisplayMetrics {
-    /// Window pixels per pixel of the design, which is drawn at 1920 by 1080 (see DESIGN.md).
+    /// Window pixels per pixel of the design, which is drawn at 1920 by 1080 (see docs/identidade.md).
     pub d: f32,
     pub vw: f32,
     pub vh: f32,

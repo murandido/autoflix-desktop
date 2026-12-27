@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Autoflix identity**: a new name, icon, typefaces and a single dark look with amber. Home opens on a label with what you were watching, genres are strips of tape, and the cover in focus colours the background.
 - **Everything from the keyboard**: the arrows, Enter and Esc reach every page, dialog and player menu, and going back returns to where you were. In the player, `A` opens the audio menu.
 - **Import page**: add movies and episodes to the server from an HTTP link, with their progress. Each import can also keep a 720p or a light 1080p copy, made by the server, with an estimate of the extra space.
+- **Conversion on this computer**: the smaller copies can be made by this computer's NVIDIA card, on Linux, instead of the server. They can also be made for titles already in the library.
+- **Sending files from this computer**: drag a video or a season's folder to the import page. An upload goes on from where it stopped.
+- **Titles from TMDB on the import page**: pick the movie or show by its cover, and see which episodes the library is missing.
+- **Anime numbering**: files counted from the first episode, or by season as released, go where TMDB keeps them. Specials and OVAs are chosen by name.
+- **Subtitle files**: `.srt`, `.ass`, `.ssa` and `.vtt` go along with an import, or are added later from the title's menu.
+- **Dubbed, subtitled and dual audio**: files are told apart by a tag, suggested when importing and changed from the title's menu. Another version can be added to a title.
+- **Server notices**: administrators see when the server's backups stop, and what has yet to reach its Drive.
 - **Quality menu in the player**: switch between the original and its smaller copies with the button or `Q`, keeping the position, audio, subtitles, volume and speed.
 - **Search by original title**: a title is found by its original name too, not only the translated one.
 - **Label on pause**: the title, the time left and when it ends.
@@ -23,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Themes and the theme editor, the light mode, the app updater, and the grid of season posters.
 
 ### Changed
-- **Interface language on first start**: until a language is chosen in Settings, CrustyFin follows the system's on platforms that give it in the environment (`LC_ALL`, `LC_MESSAGES` or `LANG`), when it has that language. Otherwise it starts in English.
+- **Interface language on first start**: until a language is chosen in Settings, Autoflix follows the system's on platforms that give it in the environment (`LC_ALL`, `LC_MESSAGES` or `LANG`), when it has that language. Otherwise it starts in English.
 - **More of the interface is translated**: server and connection errors, like and vote counts, dates, artwork types and the "Direct Play" label now follow the interface language, in French too.
 
 ## [0.9.7] - 2026-12-22

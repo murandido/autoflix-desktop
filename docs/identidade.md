@@ -1,6 +1,4 @@
-# Autoflix: guia de identidade
-
-Referência visual: `../identidade/maquete-5.html` (abrir no navegador; setas, Enter, Espaço, Esc).
+# Guia de identidade
 
 ## Ideia
 Uma locadora dos anos 90, usada do sofá com teclado. O filme em foco manda no ambiente; a interface
@@ -49,5 +47,3 @@ título se desenrola e o resto entra em seguida. Quem pede menos movimento no si
 
 ## Vocabulário
 "Acabaram de chegar", "Rebobinar" (recomeçar). O resto em português direto.
-
-Baseado no CrustyFin (MIT).

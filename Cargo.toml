@@ -3,6 +3,9 @@ name = "autoflix"
 version = "0.9.7"
 description = "Autoflix: a video store of your own, for Jellyfin"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/murandido/autoflix-desktop"
+publish = false
 
 [dependencies]
 gpui = "0.2.2"
